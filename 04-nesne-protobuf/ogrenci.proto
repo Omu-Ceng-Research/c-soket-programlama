@@ -1,0 +1,29 @@
+// 04-nesne-protobuf/ogrenci.proto
+//
+// Öğrenci nesnesinin Protocol Buffers (protobuf) tanımı. 03'teki "struct ogrenci" ile aynı
+// bilgiyi taşımaktadır; fark, nesnenin ağdaki biçiminin derleyiciye, mimariye ve struct
+// düzenine değil, bu dosyaya ve protobuf'un kodlama kurallarına bağlı olmasıdır.
+//
+// C kodu protoc ve protobuf-c'nin C eklentisiyle (protoc-gen-c) üretilmektedir:
+//
+//   protoc --c_out=. ogrenci.proto       →  ogrenci.pb-c.h, ogrenci.pb-c.c
+//
+// Her alanın yanındaki sayı (= 1, = 2, ...) alan NUMARASIDIR (tag), varsayılan değer değildir.
+// Ağa alan adları değil bu numaralar gitmektedir. Bu yüzden bir alan eklenebilir ya da
+// kaldırılabilir, ama var olan bir alanın numarası ASLA değiştirilmemelidir: Eski sürümle
+// derlenmiş bir program yeni numarayı başka bir alan olarak yorumlar.
+
+syntax = "proto3";
+
+package okul;
+
+message Ogrenci {
+  uint32 no = 1;             // varint: küçük sayılar az bayt tutar (12345 → 2 bayt)
+  string ad = 2;             // UTF-8 metin; önce boyu, sonra baytları gider (sabit 32 bayt yok)
+  uint32 vize = 3;
+  uint32 final = 4;
+  uint32 ortalama_x100 = 5;  // sunucu doldurur
+  string harf = 6;           // sunucu doldurur
+  // proto3'te değeri 0 (ya da boş metin) olan alanlar HİÇ gönderilmemektedir. İstemcinin
+  // gönderdiği nesnede 5 ve 6 numaralı alanlar boş olduğundan ağda yer kaplamazlar.
+}

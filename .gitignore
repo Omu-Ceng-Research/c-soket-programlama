@@ -1,0 +1,6 @@
+sunucu
+istemci
+*.pb-c.c
+*.pb-c.h
+*.iz
+*.out

@@ -1,0 +1,599 @@
+# C ile Soket Programlama — Uygulama Notları ve Kod Yazma Etkinliği
+
+Sistem Programlama · 2026-27
+
+Bu klasörde C dilinde soket programlamanın dört temel örneği verilmektedir. Her örnekte bir
+sunucu ve bir istemci bulunmakta, sunucu ile istemcinin **hangi sistem çağrılarını hangi sırayla**
+yaptığı oklu bir şemayla gösterilmektedir. Şemalardaki çağrılar ve dönüş değerleri `strace` ile
+ölçülmüştür (2026-12-19, `sysprog-c` imajı: Debian 13, Linux 7.0, glibc 2.41, gcc 14.2,
+strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmaktadır.
+
+| Klasör | Konu | Port |
+|---|---|---|
+| [01-tcp-buyuk-harf](01-tcp-buyuk-harf/) | TCP istemci–sunucu: gelen metni büyük harfe çevirip geri gönderen sunucu | 5001 |
+| [02-udp-buyuk-harf](02-udp-buyuk-harf/) | Aynı iş UDP ile | 5002 |
+| [03-nesne-ham](03-nesne-ham/) | Nesne gönderimi: `struct`'ın baytları olduğu gibi (ham, raw) | 5003 |
+| [04-nesne-protobuf](04-nesne-protobuf/) | Nesne gönderimi: Protocol Buffers ile | 5004 |
+
+## İçindekiler
+
+- [Çalıştırma](#çalıştırma)
+- [0. Temel kavramlar](#0-temel-kavramlar)
+- [1. TCP: büyük harf sunucusu](#1-tcp-büyük-harf-sunucusu)
+- [2. UDP: büyük harf sunucusu](#2-udp-büyük-harf-sunucusu)
+- [3. Nesne gönderimi: ham (raw)](#3-nesne-gönderimi-ham-raw)
+- [4. Nesne gönderimi: protobuf](#4-nesne-gönderimi-protobuf)
+- [Sık yapılan hatalar](#sık-yapılan-hatalar)
+- [Kod yazma etkinlikleri](#kod-yazma-etkinlikleri)
+
+---
+
+## Çalıştırma
+
+### Ortam: `sysprog-c` Docker imajı
+
+Örnekler Windows, macOS ve Linux'ta aynı Linux ortamında çalışsın diye bir Docker imajı
+hazırlanmıştır: `ghcr.io/omu-ceng-research/sysprog-c`. İmajda şunlar bulunmaktadır:
+
+- Derleme ve hata ayıklama: gcc, make, gdb
+- İzleme: strace, ltrace
+- Ağ araçları: ss, nc, tcpdump, ping
+- 04 için protobuf-c
+- `man 2` ve `man 7` sayfaları
+
+Docker Desktop (ya da Linux'ta Docker Engine) kurulduktan sonra repo klasöründe ortam şöyle
+başlatılmaktadır:
+
+```bash
+./baslat.sh          # macOS / Linux
+baslat.cmd           # Windows (çift tıklanabilir)
+```
+
+- **Klasör paylaşımı:** Repo klasörü konteynerde `/kod` olarak görünmektedir. Dosyalar
+  bilgisayarınızdaki editörle düzenlenebilmektedir.
+- **İkinci terminal:** Sunucu ve istemci için iki terminal gerekmektedir. Başlatma betiği ikinci
+  kez çalıştırıldığında aynı konteynere ikinci bir terminal açılmaktadır.
+- **Portlar:** 5001–5004 numaralı portlar bilgisayarınıza açılmaktadır. Böylece başka bir
+  bilgisayardaki istemci, bu bilgisayarın IP adresiyle sunucuya bağlanabilmektedir (etkinlik 1.4).
+
+### Bir örneğin derlenip çalıştırılması
+
+Her klasörde `make` ile iki program derlenmektedir: `sunucu` ve `istemci`.
+
+```bash
+cd 01-tcp-buyuk-harf
+make
+./sunucu                                   # 1. terminal
+printf 'merhaba dunya\n' | ./istemci       # 2. terminal
+```
+
+Sistem çağrılarını izlemek için programlar `strace` altında çalıştırılmalıdır:
+
+```bash
+strace -e trace=%network,read,write,close ./sunucu
+strace -e trace=%network,read,write,close ./istemci
+```
+
+Dört örneğin hepsi `calistir.sh` ile imajda tek komutla derlenip çalıştırılmakta, her birinin
+`strace` çıktısı basılmaktadır:
+
+```bash
+bash calistir.sh          # dört örnek
+bash calistir.sh 03       # yalnızca 03
+```
+
+Docker kullanılmadan, Debian/Ubuntu'da doğrudan çalışmak için gereken paketler şunlardır:
+
+```bash
+sudo apt install build-essential strace protobuf-compiler protobuf-c-compiler libprotobuf-c-dev
+```
+
+---
+
+## 0. Temel kavramlar
+
+**Soket bir dosya tanımlayıcısıdır.** `socket` çağrısı çekirdekte bir soket nesnesi oluşturmakta
+ve ona bağlı bir dosya tanımlayıcısı (fd) dönmektedir. Bundan sonra soket `read`, `write` ve
+`close` ile, diğer dosyalar gibi kullanılmaktadır. Soketlere özgü işler (adres atama, bağlanma,
+bağlantı kabul etme) için ayrı çağrılar vardır: `bind`, `listen`, `accept`, `connect`, `sendto`,
+`recvfrom`.
+
+**Adres yapısı.** IPv4 adresi `struct sockaddr_in` ile verilmektedir: adres ailesi (`AF_INET`),
+port ve IP. Soket çağrıları genel `struct sockaddr *` türünü beklediği için yapı bu türe
+dönüştürülerek verilmekte, gerçek tür `sin_family` alanından anlaşılmaktadır.
+
+**Ağ bayt sırası.** Port ve IP adresi ağda **big-endian** sırayla taşınmaktadır. x86 ve çoğu ARM
+işlemci little-endian olduğundan değerler dönüştürülmelidir:
+
+| Fonksiyon | Anlamı | Kullanım |
+|---|---|---|
+| `htons` / `ntohs` | host ↔ network, 16 bit | port |
+| `htonl` / `ntohl` | host ↔ network, 32 bit | IPv4 adresi, 32 bitlik tamsayı alanlar |
+| `inet_pton` / `inet_ntop` | `"127.0.0.1"` metni ↔ 32 bitlik adres | IP adresi |
+
+`strace` adres yapılarını çözerek `sin_port=htons(5001)` biçiminde göstermektedir; bellekte duran
+değer, 5001'in bayt sırası çevrilmiş hâlidir.
+
+**TCP ile UDP arasındaki farklar:**
+
+| | TCP (`SOCK_STREAM`) | UDP (`SOCK_DGRAM`) |
+|---|---|---|
+| Bağlantı | Var: `connect` ↔ `listen`/`accept`, üçlü el sıkışma | Yok |
+| Veri birimi | **Bayt akışı**: mesaj sınırı yoktur, bir `write` karşıda birden çok `read`'e bölünebilir ya da başka yazmalarla birleşebilir | **Datagram**: bir `sendto` karşıda tam olarak bir `recvfrom`'a karşılık gelir |
+| Güvenilirlik | Kayıp, sıra ve tekrar çekirdek tarafından düzeltilir | Paket kaybolabilir, sırası değişebilir; düzeltme uygulamanın işidir |
+| Sunucudaki soket sayısı | Dinleyen soket + her istemci için `accept`'in döndüğü ayrı bir soket | Tek soket bütün istemcilere hizmet eder |
+| Kapanış | `close` karşıya FIN gönderir, karşıdaki `read` 0 döner | `close` karşıya bir şey göndermez |
+
+---
+
+## 1. TCP: büyük harf sunucusu
+
+Kod: [01-tcp-buyuk-harf/sunucu.c](01-tcp-buyuk-harf/sunucu.c),
+[01-tcp-buyuk-harf/istemci.c](01-tcp-buyuk-harf/istemci.c)
+
+Sunucu bir istemcinin gönderdiği baytları büyük harfe çevirip geri göndermektedir. İstemci
+standart girdiden okuduğu her satırı gönderip cevabını basmaktadır. Sunucu iteratiftir: Aynı anda
+tek bir istemciye hizmet vermekte, o istemci ayrılınca sıradakini `accept` etmektedir.
+
+### Sistem çağrılarının sırası
+
+```text
+ SUNUCU                                                        İSTEMCİ
+ ──────                                                        ───────
+ socket(AF_INET, SOCK_STREAM) = 3
+ setsockopt(3, SO_REUSEADDR) = 0
+ bind(3, 0.0.0.0:5001) = 0
+ listen(3, 8) = 0
+ accept(3, ...)   [bekler]
+                                                               socket(AF_INET, SOCK_STREAM) = 3
+                                   ◄───────── SYN ───────────  connect(3, 127.0.0.1:5001)
+   (el sıkışmayı çekirdek          ──────── SYN-ACK ────────►
+    yapmaktadır)                   ◄───────── ACK ───────────    = 0
+   = 4  (yeni fd: bağlantı)
+ read(4, ...)     [bekler]         ◄── "merhaba dunya\n" ────  write(3, "merhaba dunya\n") = 14
+   = 14                                                        read(3, ..., 14)  [bekler]
+ write(4, "MERHABA DUNYA\n") = 14  ─── "MERHABA DUNYA\n" ───►    = 14
+ read(4, ...)     [bekler]                                       ... (her satır için tekrar)
+                                   ◄───────── FIN ───────────  close(3) = 0
+   = 0   (dosya sonu)
+ close(4) = 0                      ────────── FIN ──────────►
+ accept(3, ...)   [sıradaki]
+```
+
+- **Sunucu dört adımda hazırlanmaktadır:** `socket` → `setsockopt` → `bind` → `listen`. Bu
+  adımlardan sonra sunucu `accept`'te bloklanıp istemci beklemektedir.
+- **El sıkışmayı çekirdek yapmaktadır.** SYN, SYN-ACK ve ACK paketleri iki tarafın çekirdeği
+  arasında gidip gelmektedir. Bağlantı, sunucu `accept`'i çağırmadan önce de kurulup `listen`
+  kuyruğuna konabilir; istemcinin `connect`'i bu durumda da başarıyla döner.
+- **`accept` YENİ bir tanımlayıcı dönmektedir** (burada 4). Veri alışverişi bu tanımlayıcıyla
+  yapılmakta, dinleyen soket (3) yalnızca yeni bağlantıları kabul etmek için kullanılmaktadır.
+- **İstemci `bind` çağırmamaktadır.** Çekirdek `connect` sırasında istemci soketine geçici bir port
+  atamaktadır. Ölçümde bu port 58710 olmuştur; Linux'ta aralık
+  `/proc/sys/net/ipv4/ip_local_port_range` dosyasında yazılıdır.
+- **Kapanış:** İstemcinin `close`'u karşıya FIN göndermekte, sunucunun `read`'i **0** dönmektedir.
+  TCP'de 0 bayt okuma "dosya sonu" anlamına gelmektedir.
+
+### Ölçülen `strace` çıktısı
+
+```text
+SUNUCU
+socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+bind(3, {sa_family=AF_INET, sin_port=htons(5001), sin_addr=inet_addr("0.0.0.0")}, 16) = 0
+listen(3, 8)                            = 0
+accept(3, {sa_family=AF_INET, sin_port=htons(58710), sin_addr=inet_addr("127.0.0.1")}, [16]) = 4
+read(4, "merhaba dunya\n", 1024)        = 14
+write(4, "MERHABA DUNYA\n", 14)         = 14
+read(4, "sistem programlama\n", 1024)   = 19
+write(4, "SISTEM PROGRAMLAMA\n", 19)    = 19
+read(4, "", 1024)                       = 0
+close(4)                                = 0
+
+İSTEMCİ
+socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+connect(3, {sa_family=AF_INET, sin_port=htons(5001), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+write(3, "merhaba dunya\n", 14)         = 14
+read(3, "MERHABA DUNYA\n", 14)          = 14
+write(3, "sistem programlama\n", 19)    = 19
+read(3, "SISTEM PROGRAMLAMA\n", 19)     = 19
+close(3)                                = 0
+```
+
+Burada her `write` karşı tarafta tek bir `read` ile gelmiştir; ancak bu **garanti değildir**. Veri
+büyüdükçe ya da ağ yavaşladıkça bir yazma birden çok okumaya bölünebilir. İstemcinin
+`tam_oku` fonksiyonu bu yüzden beklenen bayt sayısı gelene kadar `read`'i tekrarlamaktadır.
+
+Sunucu çalışmıyorken istemci başlatılırsa `connect` hemen hata dönmektedir:
+
+```text
+connect(3, {sa_family=AF_INET, sin_port=htons(5001), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 ECONNREFUSED (Connection refused)
+```
+
+Sunucu ikinci kez başlatılırsa (port kullanımdayken) `bind` hata vermektedir:
+`bind: Address already in use` (`EADDRINUSE`).
+
+---
+
+## 2. UDP: büyük harf sunucusu
+
+Kod: [02-udp-buyuk-harf/sunucu.c](02-udp-buyuk-harf/sunucu.c),
+[02-udp-buyuk-harf/istemci.c](02-udp-buyuk-harf/istemci.c)
+
+Aynı iş UDP ile yapılmaktadır. Her satır tek bir datagram olarak gönderilmekte, sunucu cevabı
+paketin geldiği adrese geri göndermektedir.
+
+### Sistem çağrılarının sırası
+
+```text
+ SUNUCU                                                        İSTEMCİ
+ ──────                                                        ───────
+ socket(AF_INET, SOCK_DGRAM) = 3
+ bind(3, 0.0.0.0:5002) = 0
+ recvfrom(3, ...)   [bekler]                                   socket(AF_INET, SOCK_DGRAM) = 3
+                                                               setsockopt(3, SO_RCVTIMEO, 2 sn)
+                                   ◄─────── datagram ────────  sendto(3, "merhaba dunya\n",
+   = 14, kimden=127.0.0.1:50187                                       127.0.0.1:5002) = 14
+ sendto(3, "MERHABA DUNYA\n",      ──────── datagram ───────►  recvfrom(3, ...)  [en çok 2 sn]
+        127.0.0.1:50187) = 14                                    = 14, kimden=127.0.0.1:5002
+ recvfrom(3, ...)   [bekler]                                     ... (her satır için tekrar)
+                                                               close(3) = 0   (karşıya bir şey gitmez)
+```
+
+- **`listen`, `accept` ve `connect` yoktur.** UDP'de bağlantı kavramı bulunmamaktadır; ilk paket
+  hiçbir el sıkışma olmadan doğrudan gitmektedir.
+- **Sunucu tek soketle çalışmaktadır.** Her paketin kimden geldiği `recvfrom`'un doldurduğu
+  adresten öğrenilmekte, cevap `sendto` ile o adrese gönderilmektedir.
+- **İstemci zaman aşımı koymaktadır.** `setsockopt(SO_RCVTIMEO)` ile `recvfrom` en çok 2 sn
+  beklemektedir. Kaybolan bir paketin cevabı başka türlü sonsuza kadar beklenirdi.
+- **`close` karşıya bir şey göndermemektedir;** sunucu istemcinin gittiğini bilmemektedir.
+
+### Ölçülen `strace` çıktısı
+
+```text
+SUNUCU
+socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 3
+bind(3, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("0.0.0.0")}, 16) = 0
+recvfrom(3, "merhaba dunya\n", 1024, 0, {sa_family=AF_INET, sin_port=htons(50187), sin_addr=inet_addr("127.0.0.1")}, [16]) = 14
+sendto(3, "MERHABA DUNYA\n", 14, 0, {sa_family=AF_INET, sin_port=htons(50187), sin_addr=inet_addr("127.0.0.1")}, 16) = 14
+recvfrom(3, "sistem programlama\n", 1024, 0, {sa_family=AF_INET, sin_port=htons(50187), sin_addr=inet_addr("127.0.0.1")}, [16]) = 19
+sendto(3, "SISTEM PROGRAMLAMA\n", 19, 0, {sa_family=AF_INET, sin_port=htons(50187), sin_addr=inet_addr("127.0.0.1")}, 16) = 19
+
+İSTEMCİ
+socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 3
+setsockopt(3, SOL_SOCKET, SO_RCVTIMEO_OLD, "\2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) = 0
+sendto(3, "merhaba dunya\n", 14, 0, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("127.0.0.1")}, 16) = 14
+recvfrom(3, "MERHABA DUNYA\n", 1024, 0, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("127.0.0.1")}, [16]) = 14
+sendto(3, "sistem programlama\n", 19, 0, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("127.0.0.1")}, 16) = 19
+recvfrom(3, "SISTEM PROGRAMLAMA\n", 1024, 0, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("127.0.0.1")}, [16]) = 19
+close(3)                                = 0
+```
+
+`strace` seçeneği `SO_RCVTIMEO_OLD` olarak göstermektedir. Kodda yazılan `SO_RCVTIMEO`, 64 bitlik
+sistemlerde `struct timeval` alan bu eski numaraya karşılık gelmektedir; ikisi aynı seçenektir.
+İkinci argümandaki `"\2\0..."` baytları `{tv_sec = 2, tv_usec = 0}` yapısıdır.
+
+**Sunucu çalışmıyorken** `sendto` yine başarılı dönmekte, hata ancak cevap gelmeyince
+anlaşılmaktadır:
+
+```text
+sendto(3, "a\n", 2, 0, {sa_family=AF_INET, sin_port=htons(5002), sin_addr=inet_addr("127.0.0.1")}, 16) = 2
+recvfrom(3, 0x7ffd84b91060, 1024, 0, 0x7ffd84b90c50, [16]) = -1 EAGAIN (Resource temporarily unavailable)
+istemci: 2 sn içinde cevap gelmedi (paket kaybolmuş olabilir)
+```
+
+Kapalı porta giden pakete karşı çekirdek ICMP "port unreachable" almaktadır. Ancak soket
+`connect` edilmemiş olduğu için bu hata uygulamaya bildirilmemektedir. Aynı deneme `connect`
+edilmiş bir UDP soketinde `send`/`recv` ile yapıldığında `recv` **`ECONNREFUSED`** dönmektedir
+(ölçülmüştür; bkz. etkinlik 2.3).
+
+---
+
+## 3. Nesne gönderimi: ham (raw)
+
+Kod: [03-nesne-ham/ogrenci.h](03-nesne-ham/ogrenci.h),
+[03-nesne-ham/sunucu.c](03-nesne-ham/sunucu.c), [03-nesne-ham/istemci.c](03-nesne-ham/istemci.c)
+
+İstemci üç öğrencinin numarasını, adını, vize ve final notunu bir `struct` içinde göndermektedir.
+Sunucu ortalamayı (vize %40 + final %60) ve harf notunu hesaplayıp nesneyi geri göndermektedir.
+Nesne **ham** olarak gönderilmektedir: `write(fd, &o, sizeof o)` ile struct'ın bellekteki 48 baytı
+olduğu gibi sokete yazılmaktadır.
+
+### Nesnenin bellekteki ve ağdaki düzeni
+
+```c
+struct ogrenci {
+    uint32_t no;            // öğrenci numarası
+    char     ad[32];        // '\0' ile biten ad (işaretçi değil, dizi)
+    uint16_t vize;
+    uint16_t final;
+    uint16_t ortalama_x100; // sunucu doldurur
+    char     harf[3];       // sunucu doldurur
+};                          // sizeof = 48 (45 bayt alan + 3 bayt dolgu)
+```
+
+İstemcinin ağa gönderdiği ilk nesne (ölçülmüştür, `12345 / "Ayşe Yılmaz" / 70 / 85`):
+
+```text
+konum  baytlar                                           alan
+ 0     00 00 30 39                                       no     = 12345   (0x3039, big-endian)
+ 4     41 79 c5 9f 65 20 59 c4 b1 6c 6d 61 7a 00 ...     ad     = "Ayşe Yılmaz" + '\0' dolgusu (32 B)
+         A  y  ş─┘  e     Y  ı─┘  l  m  a  z                    ş ve ı UTF-8'de ikişer bayttır
+36     00 46                                             vize   = 70      (big-endian)
+38     00 55                                             final  = 85
+40     00 00                                             ortalama_x100 (boş, sunucu doldurur)
+42     00 00 00                                          harf          (boş, sunucu doldurur)
+45     00 00 00                                          DOLGU (padding): struct boyu 4'ün katı olsun diye
+```
+
+### Sistem çağrılarının sırası
+
+```text
+ SUNUCU                                                        İSTEMCİ
+ ──────                                                        ───────
+ socket, setsockopt, bind, listen
+ accept(3, NULL, NULL)  [bekler]                               socket(AF_INET, SOCK_STREAM) = 3
+                                   ◄─ SYN / SYN-ACK / ACK ───  connect(3, 127.0.0.1:5003) = 0
+   = 4                                                         memset + alanları doldur + hton*
+                                   ◄───────── 48 B ──────────  write(3, &o1, 48) = 48
+                                   ◄───────── 48 B ──────────  write(3, &o2, 48) = 48
+                                   ◄───────── 48 B ──────────  write(3, &o3, 48) = 48
+ read(4, &o, 48) = 48                                          read(3, &o, 48)  [bekler]
+ ntoh* → hesapla → hton*
+ write(4, &o, 48) = 48             ────────── 48 B ─────────►    = 48 → ntoh* → bas
+   ... (3 nesne)                                                 ... (3 nesne)
+ read(4, &o, 48) = 0               ◄───────── FIN ───────────  close(3) = 0
+ close(4) = 0
+```
+
+- **Çerçeveleme:** TCP mesaj sınırı tutmadığından alıcının bir nesnenin nerede bittiğini bilmesi
+  gerekmektedir. Burada her nesne **tam 48 bayttır** (sabit boylu kayıt); alıcı 48 bayt dolana
+  kadar `read`'i tekrarlamaktadır (`tam_oku`).
+- **Pipelining:** İstemci üç nesneyi cevap beklemeden art arda göndermekte, cevapları sonra
+  okumaktadır. Cevaplar aynı sırayla döndüğü için eşleştirme sıraya göre yapılmaktadır.
+
+### Ham gönderimin tuzakları
+
+Ham gönderimin çalışması için iki tarafın struct'ı **bayt bayt aynı** yorumlaması gerekmektedir.
+Bu varsayımı bozan dört durum vardır; kodda her biri için alınan önlem şöyledir:
+
+| Tuzak | Sorun | Bu örnekteki önlem |
+|---|---|---|
+| Tür boyları | `int`, `long` mimariye göre farklı boydadır (`long`: Linux x86-64'te 8, Windows'ta 4 bayt) | `uint32_t`, `uint16_t` gibi sabit boylu türler |
+| Bayt sırası | x86 little-endian'dır; 12345 bellekte `39 30 00 00` durur | Göndermeden önce `htonl`/`htons`, aldıktan sonra `ntohl`/`ntohs` (`ag_sirasina`, `makine_sirasina`) |
+| Dolgu (padding) | Derleyici alanları hizalamak için araya ve sona boş bayt koyar; miktarı derleyiciye bağlıdır | `static_assert(sizeof == 48)` ve `offsetof` denetimleri; dolgu baytları `memset` ile sıfırlanır (aksi hâlde yığındaki eski veri ağa sızar) |
+| İşaretçiler | `char *ad` gönderilirse karşıya adın kendisi değil, gönderen sürecin bellek adresi gider | Ad, struct'ın içinde sabit boylu dizi (`char ad[32]`) olarak tutulur |
+
+Kayan nokta sayıları (`float`, `double`) için standart bir `htonf` yoktur. Bu örnekte ortalama
+bu yüzden 100 ile çarpılmış bir tamsayı olarak (`7900` = 79,00) taşınmaktadır.
+
+### Ölçülen çıktı
+
+```text
+istemci: 12345 Ayşe Yılmaz → ortalama 79,00, harf CB
+istemci: 12346 Mehmet Kaya → ortalama 54,00, harf FD
+istemci: 12347 Zeynep Ak → ortalama 93,20, harf AA
+```
+
+---
+
+## 4. Nesne gönderimi: protobuf
+
+Kod: [04-nesne-protobuf/ogrenci.proto](04-nesne-protobuf/ogrenci.proto),
+[04-nesne-protobuf/cerceve.h](04-nesne-protobuf/cerceve.h),
+[04-nesne-protobuf/sunucu.c](04-nesne-protobuf/sunucu.c),
+[04-nesne-protobuf/istemci.c](04-nesne-protobuf/istemci.c)
+
+03 ile aynı iş yapılmaktadır. Nesne bu kez **Protocol Buffers** (protobuf) ile kodlanmaktadır.
+Nesnenin biçimi `.proto` dosyasında tanımlanmakta, C kodu bu dosyadan üretilmektedir:
+
+```proto
+message Ogrenci {
+  uint32 no = 1;
+  string ad = 2;
+  uint32 vize = 3;
+  uint32 final = 4;
+  uint32 ortalama_x100 = 5;
+  string harf = 6;
+}
+```
+
+```bash
+protoc --c_out=. ogrenci.proto      # → ogrenci.pb-c.h, ogrenci.pb-c.c (Makefile kendisi yapar)
+```
+
+Üretilen kodda iki temel fonksiyon vardır:
+- `okul__ogrenci__pack`: nesneyi baytlara kodlamaktadır.
+- `okul__ogrenci__unpack`: baytlardan nesneyi çözmektedir.
+
+Bayt sırası, dolgu ve tür boyları bu kodlamanın kurallarıyla belirlendiği için 03'teki önlemlere
+gerek kalmamaktadır.
+
+### Kodlanmış mesaj
+
+İstemcinin gönderdiği ilk mesaj **22 bayttır** (03'te 48). Ölçülen baytlar ve anlamları:
+
+```text
+08 b9 60                         alan 1 (no),    varint: 0x39 + 0x60·128 = 12345   (2 bayt)
+12 0d 41 79 c5 9f 65 20 59 c4    alan 2 (ad),    uzunluk 13, ardından 13 bayt UTF-8
+      b1 6c 6d 61 7a                                   "Ayşe Yılmaz"
+18 46                            alan 3 (vize),  70
+20 55                            alan 4 (final), 85
+                                 alan 5 ve 6 boş olduğu için hiç gönderilmemiştir
+```
+
+- **Her alanın başındaki bayt bir etikettir:** `(alan_numarası << 3) | tel_türü`. Tel türü 0
+  varint, 2 uzunluk önekli veridir. Örnekler: `08` = alan 1, varint; `12` = alan 2, uzunluk önekli.
+- **Ağa alan adları değil numaraları gitmektedir.** Bu yüzden `.proto` dosyasında bir alanın
+  numarası sonradan değiştirilmemelidir.
+- **Varint kodlamasında küçük sayılar az bayt tutmaktadır.** 70 tek bayta sığmaktadır; 12345 ise
+  iki bayt tutmaktadır.
+- **proto3'te değeri 0 ya da boş olan alanlar gönderilmemektedir.**
+
+Sunucunun cevabına iki alan eklenmektedir: `28 dc 3d` (alan 5 = 7900) ve `32 02 43 42` (alan 6 =
+"CB"). Bu yüzden cevap 29 bayttır.
+
+### Çerçeveleme: uzunluk öneki
+
+Protobuf mesajı kendi sonunu belirtmemektedir ve boyu sabit değildir (22, 20, 18 bayt). Bu
+yüzden her mesajın önüne 4 baytlık, ağ bayt sıralı bir **uzunluk** yazılmaktadır
+([cerceve.h](04-nesne-protobuf/cerceve.h)):
+
+```text
+┌──────────────┬───────────────────────────┐┌──────────────┬──────────── ─ ─
+│ 00 00 00 16  │ 22 baytlık protobuf mesajı ││ 00 00 00 14  │ 20 bayt ...
+└──────────────┴───────────────────────────┘└──────────────┴──────────── ─ ─
+   uzunluk = 22                                 uzunluk = 20
+```
+
+### Sistem çağrılarının sırası
+
+```text
+ SUNUCU                                                        İSTEMCİ
+ ──────                                                        ───────
+ socket, setsockopt, bind, listen
+ accept(3, NULL, NULL)  [bekler]                               socket(AF_INET, SOCK_STREAM) = 3
+                                   ◄─ SYN / SYN-ACK / ACK ───  connect(3, 127.0.0.1:5004) = 0
+   = 4                                                         pack → [uzunluk | gövde]
+                                   ◄─────── 4 + 22 B ────────  write(3, ..., 26) = 26
+                                   ◄─────── 4 + 20 B ────────  write(3, ..., 24) = 24
+                                   ◄─────── 4 + 18 B ────────  write(3, ..., 22) = 22
+ read(4, önek, 4) = 4  → 22                                    read(3, önek, 4)  [bekler]
+ read(4, gövde, 22) = 22
+ unpack → hesapla → pack
+ write(4, ..., 33) = 33            ──────── 4 + 29 B ───────►    = 4  → 29
+                                                               read(3, gövde, 29) = 29 → unpack
+   ... (3 nesne)                                                 ... (3 nesne)
+ read(4, önek, 4) = 0              ◄───────── FIN ───────────  close(3) = 0
+ close(4) = 0
+```
+
+- **Alıcı her mesajda iki okuma yapmaktadır:** önce 4 baytlık önek, sonra tam önekte yazan
+  kadar bayt.
+- **Gönderici önek ile gövdeyi tek bir `write` ile göndermektedir** (26 = 4 + 22). İki ayrı küçük
+  `write` de doğru çalışırdı. Ancak istek–cevap trafiğinde Nagle algoritması ile karşı tarafın
+  gecikmeli ACK'si birleşince her istekte ~40 ms beklemeye yol açabilmektedir.
+- **Uzunluk alanı ağdan geldiği için güvenilmezdir.** `mesaj_al` 64 KiB'tan büyük öneki
+  reddetmektedir. Aksi hâlde bozuk bir önek (`ff ff ff ff`) sunucuya 4 GiB bellek ayırtmaya
+  çalışırdı.
+
+### Ölçülen `strace` çıktısı (istemci)
+
+```text
+socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+connect(3, {sa_family=AF_INET, sin_port=htons(5004), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+write(3, "\0\0\0\26\10\271`\22\rAy\305\237e Y\304\261lmaz\30F U", 26) = 26
+write(3, "\0\0\0\24\10\272`\22\vMehmet Kaya\30- <", 24) = 24
+write(3, "\0\0\0\22\10\273`\22\tZeynep Ak\30_ \\", 22) = 22
+read(3, "\0\0\0\35", 4)                 = 4
+read(3, "\10\271`\22\rAy\305\237e Y\304\261lmaz\30F U(\334=2\2CB", 29) = 29
+read(3, "\0\0\0\33", 4)                 = 4
+read(3, "\10\272`\22\vMehmet Kaya\30- <(\230*2\2FD", 27) = 27
+read(3, "\0\0\0\31", 4)                 = 4
+read(3, "\10\273`\22\tZeynep Ak\30_ \\(\350H2\2AA", 25) = 25
+close(3)                                = 0
+```
+
+`strace` baytları sekizlik (octal) kaçış dizileriyle göstermektedir: `\0\0\0\26` = `00 00 00 16`
+= 22, `\10` = `08`, `\271` = `b9`.
+
+### Ham ve protobuf karşılaştırması
+
+| | 03: ham | 04: protobuf |
+|---|---|---|
+| "Ayşe Yılmaz" nesnesinin ağdaki boyu | 48 bayt (sabit) | 4 + 22 bayt |
+| "Zeynep Ak" nesnesinin ağdaki boyu | 48 bayt | 4 + 18 bayt |
+| Bayt sırası ve dolgu | Elle yönetilir (`hton*`, `static_assert`, `memset`) | Kodlama kurallarıyla belirlenir |
+| Ad uzunluğu | En çok 31 bayt (dizi boyu sabit) | Sınırsız (pratikte çerçeve sınırı: 64 KiB) |
+| Alan ekleme | İki taraf aynı anda güncellenmelidir; eski program yeni nesneyi okuyamaz | Eski program bilmediği alanı atlar (geriye uyumluluk) |
+| Başka dille konuşma | Karşı tarafın aynı düzeni elle kurması gerekir | `.proto` dosyasından Go, Python, Java vb. kodu üretilir |
+| Ek bağımlılık | Yok | `libprotobuf-c` ve kod üretimi |
+
+---
+
+## Sık yapılan hatalar
+
+| Hata | Belirti | Doğrusu |
+|---|---|---|
+| `htons` unutulması: `sin_port = 5001` | Sunucu başka bir portu dinler (5001'in baytları ters: 35091) | `sin_port = htons(5001)` |
+| `read`'in istenen kadar bayt döndüğünün varsayılması | Ağ yavaşken ya da veri büyükken nesneler bozulur; yerelde fark edilmez | `tam_oku` döngüsü |
+| `accept`'in döndüğü tanımlayıcı yerine dinleyen sokete yazılması | `write` → `EPIPE`; `SIGPIPE` yok sayılmamışsa süreç ölür (ölçüldü: çıkış kodu 141) | Veri alışverişi `accept`'in döndüğü fd ile yapılır |
+| `SO_REUSEADDR` konmaması | Sunucu yeniden başlatılınca `bind: Address already in use` | `setsockopt(..., SO_REUSEADDR, ...)` |
+| `SIGPIPE`'ın yakalanmaması | Kapanmış bir sokete `write` yapan sunucu **sessizce ölür** | `signal(SIGPIPE, SIG_IGN)` ya da `send(..., MSG_NOSIGNAL)` |
+| UDP'de zaman aşımı konmaması | Kaybolan paketin cevabı sonsuza kadar beklenir | `SO_RCVTIMEO` ya da `poll` |
+| Ham struct gönderiminde `memset` yapılmaması | Dolgu baytlarıyla yığındaki eski veri ağa gider | Struct doldurulmadan önce sıfırlanır |
+| Ağdan gelen metnin `'\0'` ile bittiğinin varsayılması | `printf("%s")` dizinin sonunu aşar | Son bayt `'\0'` yapılır ya da uzunluk kullanılır |
+| Ağdan gelen uzunluğa güvenilmesi | Bozuk bir önek dev bir `malloc`'a yol açar | Üst sınır denetimi |
+
+---
+
+## Kod yazma etkinlikleri
+
+Her etkinlikte değişiklik yaptıktan sonra programları `strace` altında çalıştırınız ve
+beklediğiniz sistem çağrılarının görüldüğünü doğrulayınız.
+
+### Etkinlik 1 — TCP
+
+1. **Eşzamanlı sunucu.** Sunucuyu her `accept`'ten sonra `fork` ile bir çocuk süreç açacak
+   biçimde değiştiriniz. İstemciye çocuk süreç hizmet vermeli, ebeveyn hemen yeniden `accept`'e
+   dönmelidir. İki istemciyi aynı anda bağlayıp ikisinin de cevap aldığını gösteriniz. Biten
+   çocuklar zombi kalmamalıdır (`SIGCHLD` + `waitpid`). Ebeveynin ve çocuğun hangi tanımlayıcıları
+   kapatması gerektiğini açıklayınız. `strace -f` çıktısında `clone` ve `wait4` çağrılarını
+   gösteriniz.
+2. **Bayt akışını görmek.** Sunucudaki `TAMPON` değerini 4 yapınız. İstemcinin çıktısı değişiyor
+   mu? Sunucunun `strace` çıktısında `read` sayısı nasıl değişti? Sonucu TCP'nin "bayt akışı"
+   olmasıyla açıklayınız.
+3. **Türkçe karakterler.** İstemciden `"çağrı şöyle"` gönderiniz. Hangi harfler büyüdü, hangileri
+   büyümedi? Nedenini UTF-8 kodlamasıyla açıklayınız. Sunucuyu Türkçe harfleri de büyütecek
+   biçimde değiştiriniz (ipucu: `setlocale`, `mbrtowc`, `towupper`, `wcrtomb`; ya da yalnızca
+   ç, ğ, ı, ö, ş, ü için bir tablo).
+4. **İki makine.** Sunucuyu bir bilgisayarda, istemciyi başka bir bilgisayarda çalıştırınız
+   (`./istemci <sunucu_ip>`). Sunucuda `ss -tlnp` ile dinleyen soketi, bağlantı sırasında
+   `ss -tnp` ile kurulmuş bağlantıyı gösteriniz.
+
+### Etkinlik 2 — UDP
+
+1. **Kayıp ve yeniden gönderme.** Sunucuya, gelen paketlerin %30'unu cevaplamadan atan bir
+   seçenek ekleyiniz (`rand() % 100 < 30`). İstemciye, cevap gelmezse aynı satırı en çok 3 kez
+   yeniden gönderen bir döngü ekleyiniz. Bir cevabın iki kez gelmesi mümkün müdür? Mümkünse
+   istemci bunu nasıl ayırt etmelidir? (İpucu: her isteğe bir sıra numarası.)
+2. **Kesilen datagram.** İstemciden 2000 baytlık bir satır gönderiniz. Sunucunun 1024 baytlık
+   tamponuyla ne oldu? `recvfrom`'a `MSG_TRUNC` bayrağını vererek kesilmeyi tespit ediniz ve
+   uyarı basınız.
+3. **Bağlı UDP soketi.** İstemciyi `connect` + `send` + `recv` kullanacak biçimde değiştiriniz.
+   Sunucu kapalıyken iki sürümün `strace` çıktılarını karşılaştırınız. Bağlı sokette `recv`
+   `ECONNREFUSED`, bağlı olmayan sokette `recvfrom` `EAGAIN` dönmektedir; nedenini açıklayınız.
+
+### Etkinlik 3 — Ham nesne
+
+1. **Bayt sırası.** `ag_sirasina` ve `makine_sirasina` çağrılarını iki taraftan da kaldırınız.
+   Program aynı makinede yine doğru çalışıyor mu? Neden? İstemci big-endian bir makinede
+   (ör. bazı MIPS ya da PowerPC işlemcileri), sunucu x86'da olsaydı 12345 numarası sunucuda kaç
+   olarak okunurdu? Hesaplayınız.
+2. **Yeni alan.** Struct'a `uint64_t kayit_zamani` alanını `no`'dan hemen sonra ekleyiniz. Derleme
+   hangi `static_assert` ile durdu? Yeni boyu ve dolgunun yerini `offsetof` ile bulunuz. Alanı
+   `htobe64` / `be64toh` (`<endian.h>`) ile gönderiniz. Eski istemci yeni sunucuyla konuşabilir mi?
+3. **Kayan nokta.** Ortalamayı `float` olarak göndermek için `float` değeri `memcpy` ile bir
+   `uint32_t`'ye kopyalayıp `htonl` uygulayan, alıcıda tersini yapan iki fonksiyon yazınız.
+4. **Dolgusuz serileştirme.** Struct'ı doğrudan göndermek yerine alanları tek tek bir bayt
+   dizisine yazan `serilestir(const struct ogrenci *, uint8_t *)` ve tersini yapan
+   `coz(const uint8_t *, struct ogrenci *)` fonksiyonlarını yazınız. Ağa giden nesne kaç bayt
+   oldu? Dolgu baytları gitti mi?
+
+### Etkinlik 4 — Protobuf
+
+1. **Geriye uyumluluk.** `.proto` dosyasına `repeated uint32 odevler = 7;` alanını ekleyiniz.
+   Sunucu ödevlerin ortalamasını da hesaba katsın. Yalnızca sunucuyu yeniden derleyip **eski
+   istemciyle** çalıştırınız. Ne oldu? Sonra yalnızca istemciyi yeniden derleyip eski sunucuyla
+   deneyiniz. 03'te aynı deney mümkün müydü?
+2. **Alan numarasının önemi.** İstemcide `vize = 3` ile `final = 4` numaralarını yer
+   değiştirip yalnızca istemciyi yeniden derleyiniz. Sunucu hangi notları gördü? Hata verildi mi?
+3. **Boyut karşılaştırması.** Adı 1 karakter ve 31 karakter olan iki öğrenci için 03 ve 04'te ağa
+   giden bayt sayısını ölçünüz (`strace` çıktısındaki `write` dönüş değerleri). Bir tablo
+   hazırlayınız. Protobuf hangi durumda hamdan büyük olabilir?
+4. **`writev` ile çerçeve.** `mesaj_gonder`'i önek ve gövdeyi ayrı bir tampona kopyalamadan,
+   iki elemanlı bir `struct iovec` dizisiyle tek `writev` çağrısında gönderecek biçimde yazınız.
+   `strace` çıktısında `writev`'i gösteriniz.
+5. **Bozuk önek.** Sunucuya `00 00 00 05` öneki ve ardından 5 rastgele bayt gönderen küçük bir
+   istemci yazınız (ya da `printf '\0\0\0\5abcde' | nc 127.0.0.1 5004`). Sunucu ne yaptı?
+   `ff ff ff ff` öneki gönderildiğinde ne olmaktadır? Sunucunun bu iki durumda çökmemesini
+   sağlayan satırları kodda gösteriniz.
