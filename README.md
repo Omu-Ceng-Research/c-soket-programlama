@@ -22,6 +22,8 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
   - [Terminaller ve izleme](#terminaller-ve-izleme)
 - [Başlangıç: en sade TCP ve UDP programları](#başlangıç-en-sade-tcp-ve-udp-programları)
   - [Başlık dosyaları: `#include` neyi getiriyor?](#başlık-dosyaları-include-neyi-getiriyor)
+  - [Kendiniz yazmak için: hangi doküman?](#kendiniz-yazmak-için-hangi-doküman)
+  - [`struct sockaddr_in`: alanlar nerede tanımlı?](#struct-sockaddr_in-alanlar-nerede-tanımlı)
   - [Neden `SO_REUSEADDR`? (ölçülmüş bir tuzak)](#neden-so_reuseaddr-ölçülmüş-bir-tuzak)
 - [Hatırlatma: big-endian ve little-endian](#hatırlatma-big-endian-ve-little-endian)
 - [0. Temel kavramlar](#0-temel-kavramlar)
@@ -480,6 +482,100 @@ gcc -E -dM tcp_sunucu.c | grep -E '^#define (AF_INET|PF_INET|SOL_SOCKET|SO_REUSE
 Başlık dosyaları yalnızca **bildirimleri** içermektedir (ör. `extern int socket (int __domain, int
 __type, int __protocol)`); fonksiyonun ne yaptığı orada yazmaz. Açıklama için `man` sayfaları
 kullanılmalıdır: `man 2 socket`, `man 3 inet_pton`, `man 7 ip`.
+
+### Kendiniz yazmak için: hangi doküman?
+
+Bu programları sıfırdan yazmak için gereken her şey makinede kurulu `man` sayfalarındadır
+(`sysprog-c` imajında da vardır). Önerilen okuma sırası:
+
+| Sıra | Komut | Ne anlatıyor |
+|---|---|---|
+| 1 | `man 7 ip` | `AF_INET`, `struct sockaddr_in`, `INADDR_ANY`; adresin nasıl doldurulduğu |
+| 2 | `man 2 socket`, `man 2 bind` | Soketin açılması ve porta bağlanması |
+| 3 | `man 3 byteorder` | `htons`, `htonl`, `ntohs`, `ntohl` |
+| 4 | `man 2 listen`, `man 2 accept`, `man 2 connect` | TCP bağlantısının kurulması |
+| 5 | `man 2 read`, `man 2 write`, `man 2 close` | Veri alışverişi ve kapatma |
+| 6 | `man 2 recvfrom`, `man 2 sendto` | UDP'de gönderip alma |
+| 7 | `man 7 socket` | `setsockopt` seçenekleri: `SO_REUSEADDR`, `SO_RCVTIMEO` … |
+| — | `man 7 tcp`, `man 7 udp` | İki protokolün ayrıntıları (`TIME_WAIT`, paket sınırları) |
+
+Her sayfanın başındaki **SYNOPSIS** bölümü gereken `#include` satırını, sonundaki
+**RETURN VALUE** ve **ERRORS** bölümleri dönüş değerlerini ve `EADDRINUSE` gibi hataları
+vermektedir:
+
+```text
+$ man 2 bind
+SYNOPSIS
+       #include <sys/socket.h>
+       int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+```
+
+| İsim | Başlık dosyası |
+|---|---|
+| `socket`, `bind`, `listen`, `accept`, `connect`, `setsockopt`, `SOCK_STREAM`, `SOL_SOCKET` | `<sys/socket.h>` |
+| `struct sockaddr_in`, `INADDR_ANY`, `AF_INET` | `<netinet/in.h>` |
+| `htons`, `htonl`, `inet_pton` | `<arpa/inet.h>` (`<netinet/in.h>`'yi de içermektedir) |
+| `read`, `write`, `close` | `<unistd.h>` |
+
+Hazır örnek kod içeren sayfalar: `man 3 getaddrinfo` (EXAMPLES: tam bir UDP sunucusu ve
+istemcisi), `man 2 bind` (EXAMPLES; `AF_UNIX` ile). Dışarıdan bir giriş kaynağı olarak
+*Beej's Guide to Network Programming* (beej.us/guide/bgnet) önerilmektedir; aynı çağrıları
+`getaddrinfo` ile anlatmaktadır.
+
+### `struct sockaddr_in`: alanlar nerede tanımlı?
+
+Kısa tanım `man 7 ip` sayfasındadır:
+
+```c
+struct sockaddr_in {
+    sa_family_t    sin_family; /* address family: AF_INET */
+    in_port_t      sin_port;   /* port in network byte order */
+    struct in_addr sin_addr;   /* internet address */
+};
+struct in_addr {
+    uint32_t       s_addr;     /* address in network byte order */
+};
+```
+
+Gerçek tanım `/usr/include/netinet/in.h` dosyasındadır (`grep -n -A12 'sockaddr_in$'
+/usr/include/netinet/in.h`). Orada man sayfasında görünmeyen bir dolgu alanı da vardır:
+
+```c
+/* Structure describing an Internet socket address.  */
+struct __attribute_struct_may_alias__ sockaddr_in
+  {
+    __SOCKADDR_COMMON (sin_);           /* makro: sa_family_t sin_family; */
+    in_port_t sin_port;                 /* Port number.  */
+    struct in_addr sin_addr;            /* Internet address.  */
+
+    /* Pad to size of `struct sockaddr'.  */
+    unsigned char sin_zero[sizeof (struct sockaddr)
+                           - __SOCKADDR_COMMON_SIZE
+                           - sizeof (in_port_t)
+                           - sizeof (struct in_addr)];
+  };
+```
+
+Tipler: `sa_family_t` = `unsigned short` (`bits/sockaddr.h`), `in_port_t` = `uint16_t`,
+`in_addr_t` = `uint32_t` (`netinet/in.h`). Makroların açılmış hâli `gcc -E -P` ile
+görülebilmektedir (bkz. [Başlık dosyaları](#başlık-dosyaları-include-neyi-getiriyor)).
+
+Ölçülen düzen (`sysprog-c` imajı, x86-64; `offsetof`/`sizeof` ile; alanlar
+`sin_family = AF_INET`, `sin_port = htons(6000)`, `sin_addr.s_addr = htonl(INADDR_LOOPBACK)`):
+
+```text
+alan         konum  boyut  bellekteki baytlar
+sin_family     0      2    02 00                     AF_INET = 2 (makine sırası, little-endian)
+sin_port       2      2    17 70                     6000 = 0x1770 (ağ sırası)
+sin_addr       4      4    7f 00 00 01               127.0.0.1 (ağ sırası)
+sin_zero       8      8    00 00 00 00 00 00 00 00   dolgu
+toplam 16 bayt  =  sizeof(struct sockaddr)
+```
+
+`sin_family` makine sırasıyla, `sin_port` ve `sin_addr` ağ sırasıyla yazılmaktadır; bu yüzden
+yalnızca ikisi `htons`/`htonl`'dan geçmektedir. `sin_zero`'nun sıfır olması için yapı
+`= {0}` ile başlatılmaktadır. `bind`/`connect` genel `struct sockaddr *` beklediğinden adres
+`(struct sockaddr *)&a` biçiminde dönüştürülmektedir; iki yapının da 16 bayt olması bu yüzdendir.
 
 ### Neden `SO_REUSEADDR`? (ölçülmüş bir tuzak)
 
