@@ -9,12 +9,13 @@ if [[ -t 1 && "${1:-}" == "bash" ]]; then
 
     cd 01-tcp-buyuk-harf && make     örneği derle
     ./sunucu                          sunucuyu başlat
-    ./istemci                         (ikinci terminalde) istemciyi çalıştır
+    ./istemci                         (yeni terminalde) istemciyi çalıştır
     strace -e trace=%network ./sunucu sistem çağrılarını izle
     ss -tlnp / ss -ulnp               dinleyen TCP / UDP soketleri
     man 2 socket, man 7 tcp           belgeler
 
-  İkinci terminal: başlatma betiğini (baslat.sh / baslat.cmd) tekrar çalıştırınız.
+  Yeni terminal (2., 3., ...): başlatma betiğini (baslat.sh / baslat.cmd) tekrar çalıştırınız.
+  Çalışan sunucuyu izlemek (yeni terminalde): strace -p $(pgrep -x sunucu)
 
 MESAJ
 fi

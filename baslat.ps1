@@ -3,7 +3,7 @@
 #   baslat.cmd dosyasına çift tıklayınız ya da PowerShell'de:
 #   powershell -ExecutionPolicy Bypass -File .\baslat.ps1
 #
-# Konteyner zaten açıksa ona ikinci bir terminal açılmaktadır (istemci için).
+# Konteyner zaten açıksa ona yeni bir terminal açılmaktadır (2., 3., ...; istemci, strace, ss için).
 
 $Image = if ($env:SYSPROG_C_IMAGE) { $env:SYSPROG_C_IMAGE } else { "ghcr.io/omu-ceng-research/sysprog-c:latest" }
 $Ad = "sysprog-c"

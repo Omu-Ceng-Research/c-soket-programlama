@@ -54,8 +54,9 @@ baslat.cmd           # Windows (çift tıklanabilir)
 
 - **Klasör paylaşımı:** Repo klasörü konteynerde `/kod` olarak görünmektedir. Dosyalar
   bilgisayarınızdaki editörle düzenlenebilmektedir.
-- **İkinci terminal:** Sunucu ve istemci için iki terminal gerekmektedir. Başlatma betiği ikinci
-  kez çalıştırıldığında aynı konteynere ikinci bir terminal açılmaktadır.
+- **Yeni terminal:** Sunucu ve istemci için en az iki terminal gerekmektedir. Başlatma betiği her
+  tekrar çalıştırıldığında aynı konteynere yeni bir terminal (2., 3., ...) açılmaktadır (bkz.
+  [Terminaller ve izleme](#terminaller-ve-izleme)).
 - **Portlar:** 5001–5004 numaralı portlar bilgisayarınıza açılmaktadır. Böylece başka bir
   bilgisayardaki istemci, bu bilgisayarın IP adresiyle sunucuya bağlanabilmektedir (etkinlik 1.4).
 
@@ -90,6 +91,84 @@ Docker kullanılmadan, Debian/Ubuntu'da doğrudan çalışmak için gereken pake
 ```bash
 sudo apt install build-essential strace protobuf-compiler protobuf-c-compiler libprotobuf-c-dev
 ```
+
+### Terminaller ve izleme
+
+Başlatma betiği (`./baslat.sh`, Windows'ta `baslat.cmd`) her çalıştırıldığında aynı konteynere
+**yeni bir terminal** açmaktadır; terminal sayısında sınır yoktur. Derste kullanılan düzen:
+
+```text
+1. terminal   ./baslat.sh   →  cd 01-tcp-buyuk-harf && make && ./sunucu
+2. terminal   ./baslat.sh   →  cd 01-tcp-buyuk-harf && ./istemci
+3. terminal   ./baslat.sh   →  strace -p, ss, tcpdump (çalışan programları izlemek için)
+```
+
+Betik olmadan da yeni bir terminal açılabilmektedir (konteyner açıkken, bilgisayarınızın
+terminalinde):
+
+```bash
+docker exec -it -u 0 -w /kod sysprog-c bash
+```
+
+**Hangi kullanıcı?** Linux'ta 1. terminal sizin kullanıcı numaranızla açılmaktadır (derlenen
+dosyalar size ait olsun diye; `id -un` "cannot find name for user ID 1000" diyebilir, sorun
+değildir). 2. ve sonraki terminaller **root** olarak açılmaktadır. macOS ve Windows'ta bütün
+terminaller root'tur. `strace -p` ve `tcpdump` root gerektirdiğinden 2. ya da sonraki bir
+terminalde kullanılmalıdır.
+
+**İzleme komutları:**
+
+```bash
+# Programı strace altında başlatmak (en baştan, socket çağrısından itibaren)
+strace -e trace=%network,read,write,close ./sunucu
+
+# Çalışan sunucuya sonradan bağlanmak (yeni terminalde, root); Ctrl+C ile ayrılınır,
+# sunucu çalışmaya devam eder
+strace -p $(pgrep -x sunucu) -e trace=accept,read,write,close
+
+# fork ile açılan çocuk süreçleri de izlemek (etkinlik 1.1)
+strace -f -e trace=%network,%process ./sunucu
+
+# Dinleyen ve kurulmuş soketler
+ss -tlnp            # dinleyen TCP soketleri
+ss -ulnp            # UDP soketleri
+ss -tnp             # kurulmuş TCP bağlantıları
+
+# Ağdaki paketler (konteyner içi trafik lo arayüzündedir)
+tcpdump -i lo -nn tcp port 5001
+```
+
+**Ölçülen çıktı** (`sysprog-c` imajı, 2026-12-24; 1. terminalde 01 sunucusu çalışırken
+3. terminalde `strace -p` ve `tcpdump` başlatılmış, ardından 2. terminalde istemci
+`printf 'ders\n' | ./istemci` ile çalıştırılmıştır):
+
+```text
+# 3. terminal: ss -tlnp
+LISTEN 0      8            0.0.0.0:5001      0.0.0.0:*    users:(("sunucu",pid=25,fd=3))
+
+# 3. terminal: strace -p $(pgrep -x sunucu) -e trace=accept,read,write,close
+strace: Process 25 attached
+accept(3, {sa_family=AF_INET, sin_port=htons(46796), sin_addr=inet_addr("127.0.0.1")}, [16]) = 4
+read(4, "ders\n", 1024)                 = 5
+write(4, "DERS\n", 5)                   = 5
+read(4, "", 1024)                       = 0
+close(4)                                = 0
+accept(3,  <detached ...>
+
+# 3. terminal: tcpdump -i lo -nn tcp port 5001   (zaman ve seçenek alanları kısaltılmıştır)
+IP 127.0.0.1.46796 > 127.0.0.1.5001: Flags [S],  seq 4196718543, length 0      ← SYN
+IP 127.0.0.1.5001 > 127.0.0.1.46796: Flags [S.], ack 4196718544, length 0      ← SYN-ACK
+IP 127.0.0.1.46796 > 127.0.0.1.5001: Flags [.],  ack 1, length 0               ← ACK
+IP 127.0.0.1.46796 > 127.0.0.1.5001: Flags [P.], seq 1:6, length 5             ← "ders\n"
+IP 127.0.0.1.5001 > 127.0.0.1.46796: Flags [.],  ack 6, length 0
+IP 127.0.0.1.5001 > 127.0.0.1.46796: Flags [P.], seq 1:6, length 5             ← "DERS\n"
+IP 127.0.0.1.46796 > 127.0.0.1.5001: Flags [.],  ack 6, length 0
+IP 127.0.0.1.46796 > 127.0.0.1.5001: Flags [F.], seq 6, length 0               ← istemci kapattı (FIN)
+```
+
+`strace -p` sunucu `accept`'te beklerken bağlanmıştır; son satırdaki `accept(3,  <detached ...>`
+izlemenin, sunucu bir sonraki istemciyi beklerken bırakıldığını göstermektedir. `tcpdump`
+çıktısında ilk üç satır üçlü el sıkışmadır: `connect` bunlar tamamlanınca dönmektedir.
 
 ---
 
@@ -134,73 +213,121 @@ UDP     sunucu (udp_sunucu)                           istemci (udp_istemci)
   hedef adres her `sendto` çağrısında verilmektedir. Sunucu cevabı nereye göndereceğini
   `recvfrom`'un doldurduğu `kimden` adresinden öğrenmektedir.
 
-### Kodlar (`main` gövdeleri)
+### Kodlar
+
+Dosyalar burada olduğu gibi verilmektedir ([00-en-sade](00-en-sade/)).
 
 ```c
-// tcp_sunucu.c
-int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
-int evet = 1;                                     // 2) port TIME_WAIT'teyken de bağlanabilsin
-setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &evet, sizeof evet);
-struct sockaddr_in a = {0};
-a.sin_family = AF_INET;
-a.sin_port = htons(6000);                         //    port ağ bayt sırasıyla yazılır
-a.sin_addr.s_addr = htonl(INADDR_ANY);            //    bütün arayüzler (0.0.0.0)
-bind(s, (struct sockaddr *)&a, sizeof a);         // 3) soket 6000 numaralı porta bağlanır
-listen(s, 5);                                     // 4) soket dinlemeye alınır
-int c = accept(s, NULL, NULL);                    // 5) istemci beklenir; yeni soket döner
-char buf[100];
-int n = read(c, buf, sizeof buf);                 // 6) istemcinin mesajı okunur
-write(c, buf, n);                                 // 7) aynı baytlar geri yazılır
-close(c);                                         // 8) istemci soketi kapatılır
-close(s);                                         // 9) dinleyen soket kapatılır
+// 00-en-sade/tcp_sunucu.c — En sade TCP sunucusu: tek istemciden bir mesaj alınıp aynısı geri
+// gönderilmektedir. Hata denetimi bilerek konmamıştır; amaç çağrıların sırasını göstermektir.
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+
+int main(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
+
+    int evet = 1;                                     // 2) port TIME_WAIT'teyken de bağlanabilsin
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &evet, sizeof evet); //    (sunucu hemen yeniden açılınca)
+
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(6000);                         //    port ağ bayt sırasıyla yazılır
+    a.sin_addr.s_addr = htonl(INADDR_ANY);            //    bütün arayüzler (0.0.0.0)
+    bind(s, (struct sockaddr *)&a, sizeof a);         // 3) soket 6000 numaralı porta bağlanır
+
+    listen(s, 5);                                     // 4) soket dinlemeye alınır
+    int c = accept(s, NULL, NULL);                    // 5) istemci beklenir; yeni soket döner
+
+    char buf[100];
+    int n = read(c, buf, sizeof buf);                 // 6) istemcinin mesajı okunur
+    write(c, buf, n);                                 // 7) aynı baytlar geri yazılır
+
+    close(c);                                         // 8) istemci soketi kapatılır
+    close(s);                                         // 9) dinleyen soket kapatılır
+}
 ```
 
 ```c
-// tcp_istemci.c
-int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
-struct sockaddr_in a = {0};
-a.sin_family = AF_INET;
-a.sin_port = htons(6000);
-inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);     //    sunucunun adresi metinden çevrilir
-connect(s, (struct sockaddr *)&a, sizeof a);      // 2) sunucuya bağlanılır (el sıkışma)
-write(s, "merhaba", 7);                           // 3) mesaj gönderilir
-char buf[100];
-int n = read(s, buf, sizeof buf);                 // 4) cevap okunur
-printf("cevap: %.*s\n", n, buf);
-close(s);                                         // 5) soket kapatılır (sunucuya FIN gider)
+// 00-en-sade/tcp_istemci.c — En sade TCP istemcisi: sunucuya "merhaba" gönderilip cevabı
+// basılmaktadır. Hata denetimi bilerek konmamıştır; amaç çağrıların sırasını göstermektir.
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+
+int main(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
+
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(6000);
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);     //    sunucunun adresi metinden çevrilir
+    connect(s, (struct sockaddr *)&a, sizeof a);      // 2) sunucuya bağlanılır (el sıkışma)
+
+    write(s, "merhaba", 7);                           // 3) mesaj gönderilir
+    char buf[100];
+    int n = read(s, buf, sizeof buf);                 // 4) cevap okunur
+    printf("cevap: %.*s\n", n, buf);
+
+    close(s);                                         // 5) soket kapatılır (sunucuya FIN gider)
+}
 ```
 
 ```c
-// udp_sunucu.c
-int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır
-struct sockaddr_in a = {0};
-a.sin_family = AF_INET;
-a.sin_port = htons(6001);
-a.sin_addr.s_addr = htonl(INADDR_ANY);
-bind(s, (struct sockaddr *)&a, sizeof a);         // 2) soket porta bağlanır (listen/accept yok)
-char buf[100];
-struct sockaddr_in kimden;
-socklen_t len = sizeof kimden;
-int n = recvfrom(s, buf, sizeof buf, 0,           // 3) datagram alınır; gönderenin adresi
-                 (struct sockaddr *)&kimden, &len); //    kimden'e yazılır
-sendto(s, buf, n, 0,                              // 4) aynı baytlar o adrese geri gönderilir
-       (struct sockaddr *)&kimden, len);
-close(s);                                         // 5) soket kapatılır
+// 00-en-sade/udp_sunucu.c — En sade UDP sunucusu: tek bir datagram alınıp gönderene geri
+// gönderilmektedir. Hata denetimi bilerek konmamıştır; amaç çağrıların sırasını göstermektir.
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+
+int main(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır
+
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(6001);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind(s, (struct sockaddr *)&a, sizeof a);         // 2) soket porta bağlanır (listen/accept yok)
+
+    char buf[100];
+    struct sockaddr_in kimden;
+    socklen_t len = sizeof kimden;
+    int n = recvfrom(s, buf, sizeof buf, 0,           // 3) datagram alınır; gönderenin adresi
+                     (struct sockaddr *)&kimden, &len); //    kimden'e yazılır
+    sendto(s, buf, n, 0,                              // 4) aynı baytlar o adrese geri gönderilir
+           (struct sockaddr *)&kimden, len);
+
+    close(s);                                         // 5) soket kapatılır
+}
 ```
 
 ```c
-// udp_istemci.c
-int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır (connect yok)
-struct sockaddr_in a = {0};
-a.sin_family = AF_INET;
-a.sin_port = htons(6001);
-inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-sendto(s, "merhaba", 7, 0,                        // 2) datagram gönderilir; hedef her
-       (struct sockaddr *)&a, sizeof a);          //    sendto'da ayrıca verilir
-char buf[100];
-int n = recvfrom(s, buf, sizeof buf, 0, NULL, NULL); // 3) cevap datagramı alınır
-printf("cevap: %.*s\n", n, buf);
-close(s);                                         // 4) soket kapatılır
+// 00-en-sade/udp_istemci.c — En sade UDP istemcisi: sunucuya "merhaba" datagramı gönderilip
+// cevabı basılmaktadır. Hata denetimi bilerek konmamıştır; amaç çağrıların sırasını göstermektir.
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+
+int main(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır (connect yok)
+
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(6001);
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+
+    sendto(s, "merhaba", 7, 0,                        // 2) datagram gönderilir; hedef her
+           (struct sockaddr *)&a, sizeof a);          //    sendto'da ayrıca verilir
+    char buf[100];
+    int n = recvfrom(s, buf, sizeof buf, 0, NULL, NULL); // 3) cevap datagramı alınır
+    printf("cevap: %.*s\n", n, buf);
+
+    close(s);                                         // 4) soket kapatılır
+}
 ```
 
 ### Çalıştırma

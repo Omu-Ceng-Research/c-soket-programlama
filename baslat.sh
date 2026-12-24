@@ -2,7 +2,8 @@
 # C soket programlama ortamını Docker'da başlatmaktadır (macOS ve Linux).
 #
 #   ./baslat.sh     ilk çalıştırma: konteyneri açar
-#   ./baslat.sh     konteyner zaten açıksa: ona ikinci bir terminal açar (istemci için)
+#   ./baslat.sh     konteyner zaten açıksa: ona yeni bir terminal açar (istemci, strace, ss için;
+#                   her çalıştırışta bir terminal daha: 2., 3., ...)
 #
 # Bu klasör konteynerde /kod olarak görünmektedir; dosyalar kendi editörünüzle
 # düzenlenebilmektedir. 5001–5004 numaralı portlar bilgisayarınıza açılmaktadır; böylece başka
@@ -22,7 +23,7 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-# Konteyner açıksa ikinci terminal. Root olarak açılmaktadır ki strace -p ve tcpdump
+# Konteyner açıksa yeni bir terminal (2., 3., ...). Root olarak açılmaktadır ki strace -p ve tcpdump
 # kullanılabilsin.
 if [[ -n "$(docker ps -q -f "name=^${AD}$")" ]]; then
     exec docker exec -it -u 0 -w /kod "$AD" bash

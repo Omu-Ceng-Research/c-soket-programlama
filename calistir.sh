@@ -6,13 +6,15 @@
 #   bash calistir.sh 01         yalnızca bir örnek (01, 02, 03, 04)
 #
 # Derleme, bilgisayarınızdaki klasörü kirletmemek için konteynerin içindeki bir kopyada yapılmaktadır.
+# Kopya cp -a ile alınmaktadır: cp -r dosyaların değiştirilme zamanlarını korumadığından klasörde
+# önceden derlenmiş bir program kaynaktan yeni görünebilmekte, make onu yeniden derlememektedir.
 set -euo pipefail
 cd "$(dirname "$0")"
 IMAJ=${SYSPROG_C_IMAGE:-ghcr.io/omu-ceng-research/sysprog-c:latest}
 
 docker run --rm -i --entrypoint bash -v "$PWD":/kaynak:ro -e SEC="${1:-}" "$IMAJ" <<'KONTEYNER'
 set -e
-cp -r /kaynak /tmp/s && cd /tmp/s
+cp -a /kaynak /tmp/s && cd /tmp/s
 
 # strace süzgeci: soket çağrıları + read/write/close; -qq ekleme/çıkış iletilerini gizler.
 # Program yüklenirken yapılan read/close çağrılarını göstermemek için çıktı ilk socket
