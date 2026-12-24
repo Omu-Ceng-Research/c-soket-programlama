@@ -386,6 +386,98 @@ close(3)                                = 0
   geçici port atamaktadır (ölçümde 55803). Sunucu bu portu `recvfrom`'dan öğrenip cevabı oraya
   göndermektedir.
 
+### Başlık dosyaları: `#include` neyi getiriyor?
+
+`#include <arpa/inet.h>` satırı, derleyicinin bir **metin dosyasını** olduğu gibi programın içine
+kopyalaması demektir. Bu dosyalar düz metindir ve okunabilmektedir. Örnekler `sysprog-c`
+imajında (gcc 14.2, 2026-12-24) ölçülmüştür; aynı komutlar Ubuntu'da da çalışmaktadır.
+
+**Başlık dosyaları nerede aranıyor?**
+
+```bash
+echo | gcc -E -Wp,-v -
+```
+
+```text
+#include <...> search starts here:
+ /usr/lib/gcc/x86_64-linux-gnu/14/include
+ /usr/local/include
+ /usr/include/x86_64-linux-gnu        ← mimariye özgü dosyalar (sys/socket.h burada)
+ /usr/include
+```
+
+Dosya bulunduktan sonra okunabilmektedir: `less /usr/include/arpa/inet.h`,
+`less /usr/include/x86_64-linux-gnu/sys/socket.h`. Yeri bilinmiyorsa:
+`find /usr/include -name socket.h`. Hangi paketten geldiği `dpkg -S` ile öğrenilmektedir
+(`dpkg -S /usr/include/arpa/inet.h` → `libc6-dev`).
+
+**Bir program hangi başlık dosyalarını açıyor? (`gcc -H`)**
+
+```bash
+gcc -H -fsyntax-only tcp_sunucu.c
+```
+
+Program derlenmeden, açılan her dosya tam yoluyla listelenmektedir; satır başındaki nokta sayısı
+iç içe geçme derinliğidir:
+
+```text
+. /usr/include/stdio.h                                     ← programın kendi #include'u
+.. /usr/include/x86_64-linux-gnu/bits/libc-header-start.h  ← stdio.h'nin içerdiği
+... /usr/include/features.h
+.... /usr/include/features-time64.h
+...
+. /usr/include/unistd.h
+. /usr/include/x86_64-linux-gnu/sys/socket.h
+. /usr/include/arpa/inet.h
+```
+
+`tcp_sunucu.c` 4 dosya içermektedir (tek noktalı satırlar); bu dosyaların içerdikleriyle birlikte
+toplam **91** dosya açılmaktadır.
+
+**Önişlemciden sonra program neye dönüşüyor? (`gcc -E`)**
+
+```bash
+gcc -E -P tcp_sunucu.c | less      # -P: satır işaretleri (# 9 "tcp_sunucu.c") basılmaz
+```
+
+`#include`'lar açılmış ve makrolar yerine konmuş hâldir; 29 satırlık `tcp_sunucu.c` 1396 satıra
+çıkmaktadır. Sonundaki `main`:
+
+```c
+int main(void) {
+    int s = socket(2, SOCK_STREAM, 0);                    // AF_INET → 2
+    int evet = 1;
+    setsockopt(s, 1, 2, &evet, sizeof evet);              // SOL_SOCKET → 1, SO_REUSEADDR → 2
+    struct sockaddr_in a = {0};
+    a.sin_family = 2;
+    a.sin_port = htons(6000);
+    a.sin_addr.s_addr = htonl(((in_addr_t) 0x00000000));  // INADDR_ANY
+    bind(s, (struct sockaddr *)&a, sizeof a);
+    listen(s, 5);
+    int c = accept(s, ((void *)0), ((void *)0));          // NULL
+    ...
+```
+
+(Yorumlar sonradan eklenmiştir; `gcc -E` yorumları siler.) `SOCK_STREAM` değişmeden kalmıştır,
+çünkü glibc'de bir makro değil, `enum` değeridir (`SOCK_STREAM = 1`). Makroların tanımları
+`-dM` ile listelenmektedir:
+
+```bash
+gcc -E -dM tcp_sunucu.c | grep -E '^#define (AF_INET|PF_INET|SOL_SOCKET|SO_REUSEADDR|INADDR_ANY) '
+```
+
+```text
+#define SO_REUSEADDR 2
+#define SOL_SOCKET 1
+#define INADDR_ANY ((in_addr_t) 0x00000000)
+#define AF_INET PF_INET
+#define PF_INET 2
+```
+
+Başlık dosyaları yalnızca **bildirimleri** içermektedir (ör. `extern int socket (int __domain, int
+__type, int __protocol)`); fonksiyonun ne yaptığı orada yazmaz. Açıklama için `man` sayfaları
+kullanılmalıdır: `man 2 socket`, `man 3 inet_pton`, `man 7 ip`.
+
 ### Neden `SO_REUSEADDR`? (ölçülmüş bir tuzak)
 
 Bağlantıyı önce kapatan taraf (burada sunucu) portu yaklaşık 60 sn **TIME_WAIT** durumunda
