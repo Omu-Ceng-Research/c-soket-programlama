@@ -19,7 +19,10 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 ## İçindekiler
 
 - [Çalıştırma](#çalıştırma)
+  - [Terminaller ve izleme](#terminaller-ve-izleme)
 - [Başlangıç: en sade TCP ve UDP programları](#başlangıç-en-sade-tcp-ve-udp-programları)
+  - [Başlık dosyaları: `#include` neyi getiriyor?](#başlık-dosyaları-include-neyi-getiriyor)
+  - [Neden `SO_REUSEADDR`? (ölçülmüş bir tuzak)](#neden-so_reuseaddr-ölçülmüş-bir-tuzak)
 - [Hatırlatma: big-endian ve little-endian](#hatırlatma-big-endian-ve-little-endian)
 - [0. Temel kavramlar](#0-temel-kavramlar)
 - [1. TCP: büyük harf sunucusu](#1-tcp-büyük-harf-sunucusu)
