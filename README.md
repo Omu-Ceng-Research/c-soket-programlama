@@ -18,6 +18,7 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 ## İçindekiler
 
 - [Çalıştırma](#çalıştırma)
+- [Hatırlatma: big-endian ve little-endian](#hatırlatma-big-endian-ve-little-endian)
 - [0. Temel kavramlar](#0-temel-kavramlar)
 - [1. TCP: büyük harf sunucusu](#1-tcp-büyük-harf-sunucusu)
 - [2. UDP: büyük harf sunucusu](#2-udp-büyük-harf-sunucusu)
@@ -87,6 +88,85 @@ Docker kullanılmadan, Debian/Ubuntu'da doğrudan çalışmak için gereken pake
 ```bash
 sudo apt install build-essential strace protobuf-compiler protobuf-c-compiler libprotobuf-c-dev
 ```
+
+---
+
+## Hatırlatma: big-endian ve little-endian
+
+Bellek bayt bayt adreslenmektedir; ama `uint16_t` 2, `uint32_t` 4 bayt yer kaplamaktadır. Çok
+baytlı bir sayının baytlarının bellekte **hangi sırayla** durduğuna **bayt sırası** (endianness)
+denmektedir. İki sıra vardır:
+
+- **Big-endian:** En anlamlı bayt (sayının "büyük ucu") en küçük adrestedir. Sayı, kâğıda
+  yazıldığı sırayla durmaktadır.
+- **Little-endian:** En anlamsız bayt ("küçük ucu") en küçük adrestedir. Baytlar ters sırada
+  durmaktadır.
+
+`uint32_t x = 0x12345678;` için:
+
+```text
+adres:            a     a+1   a+2   a+3
+                ┌─────┬─────┬─────┬─────┐
+big-endian      │ 12  │ 34  │ 56  │ 78  │   en anlamlı bayt (12) başta
+                └─────┴─────┴─────┴─────┘
+                ┌─────┬─────┬─────┬─────┐
+little-endian   │ 78  │ 56  │ 34  │ 12  │   en anlamsız bayt (78) başta
+                └─────┴─────┴─────┴─────┘
+```
+
+**Hangi sistem hangi sırayı kullanır?**
+
+| Sıra | Nerede |
+|---|---|
+| Little-endian | x86 / x86-64 (Intel, AMD), günümüzdeki ARM ve RISC-V işlemciler (telefonlar, Apple M serisi, Raspberry Pi) |
+| Big-endian | **Ağ protokolleri** (IP, TCP, UDP başlıkları: "ağ bayt sırası"), IBM Z (s390x), eski SPARC ve PowerPC |
+
+**Neden önemlidir?** Bir makine kendi belleğini her zaman doğru okur; sorun, baytlar **makineden
+çıktığında** başlamaktadır. Little-endian bir makinenin `write` ile gönderdiği 4 bayt, big-endian
+bir makinede (ya da big-endian bekleyen bir protokolde) başka bir sayı olarak okunur. Bu yüzden
+ağa çok baytlı bir tamsayı yazılmadan önce ağ bayt sırasına (big-endian) çevrilmekte, okunduktan
+sonra makinenin sırasına geri çevrilmektedir:
+
+```text
+ gönderen (little-endian)                                     alan (herhangi bir makine)
+ ┌──────────────┐  htonl   ┌──────────────┐   write → ağ → read   ┌──────────────┐  ntohl   ┌──────────────┐
+ │ 39 30 00 00  │ ───────► │ 00 00 30 39  │ ─────────────────────►│ 00 00 30 39  │ ───────► │ 39 30 00 00  │
+ │  12345       │          │ ağ sırası    │                       │ ağ sırası    │          │  12345       │
+ └──────────────┘          └──────────────┘                       └──────────────┘          └──────────────┘
+```
+
+`h` host (makine), `n` network (ağ), `s` short (16 bit), `l` long (32 bit) demektir: `htons`,
+`htonl`, `ntohs`, `ntohl`. Makine zaten big-endian ise bu fonksiyonlar hiçbir şey yapmamaktadır;
+bu sayede aynı kod her iki tür makinede de doğru çalışmaktadır.
+
+**Ölçülen değerler** (`sysprog-c` imajı, x86-64; değişkenin baytları bellekteki sırayla
+basılmıştır):
+
+```text
+x = 0x12345678        78 56 34 12      makine little-endian
+htonl(x)              12 34 56 78      ağ sırası (big-endian)
+p = 5001              89 13
+htons(p)              13 89            sayı olarak okununca 35091
+12345                 39 30 00 00
+htonl(12345)          00 00 30 39      03'teki "no" alanı ağda böyle görünmektedir
+00 00 30 39'u ntohl'siz okumak  →  959447040
+```
+
+Son satır, alıcı `ntohl` çağırmayı unuttuğunda olanı göstermektedir: 12345 yerine 959447040
+okunmaktadır. `sin_port = 5001` yazılıp `htons` unutulduğunda da sunucu 5001 yerine 35091
+numaralı portu dinlemektedir (bkz. [Sık yapılan hatalar](#sık-yapılan-hatalar)).
+
+**Neye dönüşüm gerekmez?**
+
+- **Tek baytlık veriler:** `char`, `uint8_t`. Tek baytın sırası olmaz.
+- **Metinler:** `char ad[32]` gibi diziler bayt bayt yazılıp okunduğundan sıraları değişmez.
+  03'teki `ad` ve `harf` alanları bu yüzden çevrilmemektedir.
+- **Protobuf mesajları:** Kodlamanın kendi kuralı vardır (varint), bayt sırası kütüphanenin
+  işidir (bölüm 4).
+
+Makinenin bayt sırası şu kısa denetimle öğrenilebilir: `uint32_t bir = 1;` değişkeninin ilk
+baytı `*(uint8_t *)&bir` 1 ise makine little-endian, 0 ise big-endian'dır. Linux'ta
+`lscpu | grep 'Byte Order'` komutu da aynı bilgiyi vermektedir.
 
 ---
 
