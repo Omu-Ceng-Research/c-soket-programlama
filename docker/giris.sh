@@ -15,7 +15,7 @@ if [[ -t 1 && "${1:-}" == "bash" ]]; then
     man 2 socket, man 7 tcp           belgeler
 
   Yeni terminal (2., 3., ...): başlatma betiğini (baslat.sh / baslat.cmd) tekrar çalıştırınız.
-  Çalışan sunucuyu izlemek (yeni terminalde): strace -p $(pgrep -x sunucu)
+  Çalışan sunucuyu izlemek (yeni terminalde): strace -p \$(pgrep -x sunucu)
 
 MESAJ
 fi
