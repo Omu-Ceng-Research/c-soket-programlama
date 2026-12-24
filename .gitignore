@@ -4,3 +4,7 @@ istemci
 *.pb-c.h
 *.iz
 *.out
+tcp_sunucu
+tcp_istemci
+udp_sunucu
+udp_istemci

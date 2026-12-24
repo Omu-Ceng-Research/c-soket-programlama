@@ -10,6 +10,7 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 
 | Klasör | Konu | Port |
 |---|---|---|
+| [00-en-sade](00-en-sade/) | Başlangıç: en sade TCP ve UDP istemci–sunucu (hata denetimi yok, yalnızca çağrı sırası) | 6000, 6001 |
 | [01-tcp-buyuk-harf](01-tcp-buyuk-harf/) | TCP istemci–sunucu: gelen metni büyük harfe çevirip geri gönderen sunucu | 5001 |
 | [02-udp-buyuk-harf](02-udp-buyuk-harf/) | Aynı iş UDP ile | 5002 |
 | [03-nesne-ham](03-nesne-ham/) | Nesne gönderimi: `struct`'ın baytları olduğu gibi (ham, raw) | 5003 |
@@ -18,6 +19,7 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 ## İçindekiler
 
 - [Çalıştırma](#çalıştırma)
+- [Başlangıç: en sade TCP ve UDP programları](#başlangıç-en-sade-tcp-ve-udp-programları)
 - [Hatırlatma: big-endian ve little-endian](#hatırlatma-big-endian-ve-little-endian)
 - [0. Temel kavramlar](#0-temel-kavramlar)
 - [1. TCP: büyük harf sunucusu](#1-tcp-büyük-harf-sunucusu)
@@ -88,6 +90,191 @@ Docker kullanılmadan, Debian/Ubuntu'da doğrudan çalışmak için gereken pake
 ```bash
 sudo apt install build-essential strace protobuf-compiler protobuf-c-compiler libprotobuf-c-dev
 ```
+
+---
+
+## Başlangıç: en sade TCP ve UDP programları
+
+[00-en-sade](00-en-sade/) klasöründeki dört program, istemci–sunucu işleyişini görmek için
+yazılabilecek en kısa hâlleriyle verilmektedir. Hata denetimi **bilerek** konmamıştır; amaç
+yalnızca çağrıların sırasının görülmesidir. Her çağrının yanındaki numaralı yorum, aşağıdaki
+şemadaki adımla aynıdır. Ayrıntılı ve hata denetimli hâller 01 ve 02'dedir.
+
+### Çağrı sırası
+
+⏸ işaretli çağrılar süreci **bekletmektedir** (bloklayan çağrı). Sunucu `accept`'te ya da
+`recvfrom`'da beklerken istemcinin gelmesi gerektiğinden **önce sunucu başlatılmalıdır**.
+
+```text
+TCP     sunucu (tcp_sunucu)                           istemci (tcp_istemci)
+        1  socket                                     1  socket
+        2  setsockopt
+        3  bind(6000)
+        4  listen
+        5  accept   ⏸     ◄──── üçlü el sıkışma ────  2  connect
+        6  read     ⏸     ◄─────── "merhaba" ───────  3  write
+        7  write          ─────── "merhaba" ───────►  4  read     ⏸
+        8  close(c)                                   5  close
+        9  close(s)
+
+UDP     sunucu (udp_sunucu)                           istemci (udp_istemci)
+        1  socket                                     1  socket
+        2  bind(6001)
+        3  recvfrom ⏸     ◄─────── "merhaba" ───────  2  sendto
+        4  sendto         ─────── "merhaba" ───────►  3  recvfrom ⏸
+        5  close                                      4  close
+```
+
+**TCP ile UDP arasındaki temel fark:**
+
+- **TCP:** Sunucu `listen` ve `accept` çağırmaktadır. `accept`, o istemciye özel **yeni** bir soket
+  (`c`) dönmekte, veri bu soketten okunup yazılmaktadır. İstemci önce `connect` ile bağlanmakta,
+  sonra `write` ve `read` kullanmaktadır.
+- **UDP:** Bağlantı yoktur; `listen`, `accept` ve `connect` çağrılmamaktadır. Tek soket vardır ve
+  hedef adres her `sendto` çağrısında verilmektedir. Sunucu cevabı nereye göndereceğini
+  `recvfrom`'un doldurduğu `kimden` adresinden öğrenmektedir.
+
+### Kodlar (`main` gövdeleri)
+
+```c
+// tcp_sunucu.c
+int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
+int evet = 1;                                     // 2) port TIME_WAIT'teyken de bağlanabilsin
+setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &evet, sizeof evet);
+struct sockaddr_in a = {0};
+a.sin_family = AF_INET;
+a.sin_port = htons(6000);                         //    port ağ bayt sırasıyla yazılır
+a.sin_addr.s_addr = htonl(INADDR_ANY);            //    bütün arayüzler (0.0.0.0)
+bind(s, (struct sockaddr *)&a, sizeof a);         // 3) soket 6000 numaralı porta bağlanır
+listen(s, 5);                                     // 4) soket dinlemeye alınır
+int c = accept(s, NULL, NULL);                    // 5) istemci beklenir; yeni soket döner
+char buf[100];
+int n = read(c, buf, sizeof buf);                 // 6) istemcinin mesajı okunur
+write(c, buf, n);                                 // 7) aynı baytlar geri yazılır
+close(c);                                         // 8) istemci soketi kapatılır
+close(s);                                         // 9) dinleyen soket kapatılır
+```
+
+```c
+// tcp_istemci.c
+int s = socket(AF_INET, SOCK_STREAM, 0);          // 1) TCP soketi açılır
+struct sockaddr_in a = {0};
+a.sin_family = AF_INET;
+a.sin_port = htons(6000);
+inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);     //    sunucunun adresi metinden çevrilir
+connect(s, (struct sockaddr *)&a, sizeof a);      // 2) sunucuya bağlanılır (el sıkışma)
+write(s, "merhaba", 7);                           // 3) mesaj gönderilir
+char buf[100];
+int n = read(s, buf, sizeof buf);                 // 4) cevap okunur
+printf("cevap: %.*s\n", n, buf);
+close(s);                                         // 5) soket kapatılır (sunucuya FIN gider)
+```
+
+```c
+// udp_sunucu.c
+int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır
+struct sockaddr_in a = {0};
+a.sin_family = AF_INET;
+a.sin_port = htons(6001);
+a.sin_addr.s_addr = htonl(INADDR_ANY);
+bind(s, (struct sockaddr *)&a, sizeof a);         // 2) soket porta bağlanır (listen/accept yok)
+char buf[100];
+struct sockaddr_in kimden;
+socklen_t len = sizeof kimden;
+int n = recvfrom(s, buf, sizeof buf, 0,           // 3) datagram alınır; gönderenin adresi
+                 (struct sockaddr *)&kimden, &len); //    kimden'e yazılır
+sendto(s, buf, n, 0,                              // 4) aynı baytlar o adrese geri gönderilir
+       (struct sockaddr *)&kimden, len);
+close(s);                                         // 5) soket kapatılır
+```
+
+```c
+// udp_istemci.c
+int s = socket(AF_INET, SOCK_DGRAM, 0);           // 1) UDP soketi açılır (connect yok)
+struct sockaddr_in a = {0};
+a.sin_family = AF_INET;
+a.sin_port = htons(6001);
+inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+sendto(s, "merhaba", 7, 0,                        // 2) datagram gönderilir; hedef her
+       (struct sockaddr *)&a, sizeof a);          //    sendto'da ayrıca verilir
+char buf[100];
+int n = recvfrom(s, buf, sizeof buf, 0, NULL, NULL); // 3) cevap datagramı alınır
+printf("cevap: %.*s\n", n, buf);
+close(s);                                         // 4) soket kapatılır
+```
+
+### Çalıştırma
+
+```bash
+cd 00-en-sade
+make                     # dört program derlenir
+./tcp_sunucu             # 1. terminal
+./tcp_istemci            # 2. terminal  →  cevap: merhaba
+```
+
+UDP için aynı adımlar `udp_sunucu` ve `udp_istemci` ile yapılmaktadır. Sunucular tek istemciye
+cevap verip kapanmaktadır; her denemede yeniden başlatılmalıdır.
+
+**Portlar:** 6000 ve 6001 numaralı portlar konteyner dışına açılmamaktadır (`baslat.sh` yalnızca
+5001–5004'ü açmaktadır). Bu yüzden iki program **aynı konteynerde** (ikinci terminal)
+çalıştırılmalıdır. Başka bir bilgisayardan bağlanmak için 01–04 kullanılmalıdır.
+
+### Ölçülen `strace` çıktısı
+
+`sysprog-c` imajında (2026-12-24) ölçülmüştür; ekrana yazma satırları ayıklanmıştır.
+
+```text
+--- tcp_sunucu
+socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+bind(3, {sa_family=AF_INET, sin_port=htons(6000), sin_addr=inet_addr("0.0.0.0")}, 16) = 0
+listen(3, 5)                            = 0
+accept(3, NULL, NULL)                   = 4
+read(4, "merhaba", 100)                 = 7
+write(4, "merhaba", 7)                  = 7
+close(4)                                = 0
+close(3)                                = 0
+--- tcp_istemci
+socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+connect(3, {sa_family=AF_INET, sin_port=htons(6000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+write(3, "merhaba", 7)                  = 7
+read(3, "merhaba", 100)                 = 7
+close(3)                                = 0
+--- udp_sunucu
+socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 3
+bind(3, {sa_family=AF_INET, sin_port=htons(6001), sin_addr=inet_addr("0.0.0.0")}, 16) = 0
+recvfrom(3, "merhaba", 100, 0, {sa_family=AF_INET, sin_port=htons(55803), sin_addr=inet_addr("127.0.0.1")}, [16]) = 7
+sendto(3, "merhaba", 7, 0, {sa_family=AF_INET, sin_port=htons(55803), sin_addr=inet_addr("127.0.0.1")}, 16) = 7
+close(3)                                = 0
+--- udp_istemci
+socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 3
+sendto(3, "merhaba", 7, 0, {sa_family=AF_INET, sin_port=htons(6001), sin_addr=inet_addr("127.0.0.1")}, 16) = 7
+recvfrom(3, "merhaba", 100, 0, NULL, NULL) = 7
+close(3)                                = 0
+```
+
+- **TCP sunucusunda iki soket vardır:** Dinleyen soket 3 numaralıdır; `accept` veri alışverişi
+  için **4** numaralı yeni bir soket dönmektedir. `read` ve `write` 4 üzerinden yapılmaktadır.
+- **UDP istemcisi `bind` çağırmamaktadır:** İlk `sendto`'da çekirdek sokete kendiliğinden bir
+  geçici port atamaktadır (ölçümde 55803). Sunucu bu portu `recvfrom`'dan öğrenip cevabı oraya
+  göndermektedir.
+
+### Neden `SO_REUSEADDR`? (ölçülmüş bir tuzak)
+
+Bağlantıyı önce kapatan taraf (burada sunucu) portu yaklaşık 60 sn **TIME_WAIT** durumunda
+tutmaktadır. `SO_REUSEADDR` olmadan sunucu bu süre içinde yeniden başlatıldığında şu olmaktadır
+(ölçüldü):
+
+```text
+bind(3, {... sin_port=htons(6000) ...}, 16) = -1 EADDRINUSE (Address already in use)
+listen(3, 5)                            = 0      ← bağlanmamış soket RASTGELE bir portu dinler
+accept(3, NULL, NULL                             ← hiç gelmeyecek istemciyi bekler
+```
+
+İstemcinin `connect`'i reddedilmekte, ardından bağlanmamış sokete yapılan `write` SIGPIPE ile
+istemciyi sonlandırmaktadır (çıkış kodu 141). Hata denetimi olmadığı için ekranda hiçbir uyarı
+görünmez. Bu, en sade programlarda bile `SO_REUSEADDR`'ın, gerçek programlarda ise **her** çağrının
+dönüş değerinin denetlenmesinin nedenidir (bkz. 01).
 
 ---
 
@@ -603,6 +790,7 @@ close(3)                                = 0
 | Ham struct gönderiminde `memset` yapılmaması | Dolgu baytlarıyla yığındaki eski veri ağa gider | Struct doldurulmadan önce sıfırlanır |
 | Ağdan gelen metnin `'\0'` ile bittiğinin varsayılması | `printf("%s")` dizinin sonunu aşar | Son bayt `'\0'` yapılır ya da uzunluk kullanılır |
 | Ağdan gelen uzunluğa güvenilmesi | Bozuk bir önek dev bir `malloc`'a yol açar | Üst sınır denetimi |
+| Hatalı bir isteğin cevapsız bırakılması | Cevapları sıraya göre bekleyen istemci, hiç gelmeyecek cevabı sonsuza kadar bekler | Her isteğe, hata olsa da bir cevap verilir (03 ve 04'te harf `"--"`) |
 
 ---
 

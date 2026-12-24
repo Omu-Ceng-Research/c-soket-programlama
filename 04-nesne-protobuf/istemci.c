@@ -90,8 +90,12 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "istemci: cevap çözülemedi\n");
             return 1;
         }
-        printf("istemci: %u %s → ortalama %u,%02u, harf %s (%u bayt)\n", c->no, c->ad,
-               c->ortalama_x100 / 100, c->ortalama_x100 % 100, c->harf, uzunluk);
+        if (strcmp(c->harf, GECERSIZ_HARF) == 0) // sunucu notları reddetti (bkz. sunucu.c)
+            printf("istemci: %u %s → geçersiz not, sunucu hesaplamadı (%u bayt)\n", c->no, c->ad,
+                   uzunluk);
+        else
+            printf("istemci: %u %s → ortalama %u,%02u, harf %s (%u bayt)\n", c->no, c->ad,
+                   c->ortalama_x100 / 100, c->ortalama_x100 % 100, c->harf, uzunluk);
         okul__ogrenci__free_unpacked(c, NULL);
     }
 

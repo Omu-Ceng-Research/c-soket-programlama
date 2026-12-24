@@ -26,6 +26,8 @@
 #include <unistd.h>    // read, write
 
 #define PORT 5004
+// Sunucu, notları geçersiz (100'den büyük) bir nesneyi bu harfle işaretleyip geri göndermektedir.
+#define GECERSIZ_HARF "--"
 // Kabul edilecek en büyük mesaj. Uzunluk alanı ağdan geldiği için güvenilmezdir: Bu sınır
 // olmasaydı 4 baytlık bozuk ya da kötü niyetli bir önek (ör. ff ff ff ff) sunucuya 4 GB
 // bellek ayırtmaya çalışırdı.

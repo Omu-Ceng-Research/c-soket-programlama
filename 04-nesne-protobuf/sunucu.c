@@ -55,12 +55,6 @@ static void istemciye_hizmet(int baglanti) {
             fprintf(stderr, "sunucu: çözülemeyen mesaj (%u bayt), bağlantı kapatılıyor\n", uzunluk);
             return;
         }
-        if (gelen->vize > 100 || gelen->final > 100) {
-            fprintf(stderr, "sunucu: geçersiz not (no=%u), nesne atlandı\n", gelen->no);
-            okul__ogrenci__free_unpacked(gelen, NULL);
-            continue;
-        }
-
         // Cevap AYRI bir nesnede kurulmaktadır. Çözülen nesnenin alanlarına (ör. harf) kendi
         // dizgimizi yazmak hatalı olurdu: free_unpacked o dizgiyi de free etmeye çalışır.
         // OKUL__OGRENCI__INIT bütün alanları varsayılan değerleriyle (0, boş dizgi) doldurur.
@@ -69,11 +63,21 @@ static void istemciye_hizmet(int baglanti) {
         cevap.ad = gelen->ad; // yalnızca işaretçi kopyalanır; gelen serbest bırakılana kadar geçerli
         cevap.vize = gelen->vize;
         cevap.final = gelen->final;
-        cevap.ortalama_x100 = gelen->vize * 40 + gelen->final * 60;
-        cevap.harf = (char *)harf_notu(cevap.ortalama_x100);
-        printf("sunucu: %u %-12s vize=%3u final=%3u → %u,%02u %s (%u bayt geldi)\n", cevap.no,
-               cevap.ad, cevap.vize, cevap.final, cevap.ortalama_x100 / 100,
-               cevap.ortalama_x100 % 100, cevap.harf, uzunluk);
+        if (gelen->vize > 100 || gelen->final > 100) {
+            // Geçersiz nesne de CEVAPSIZ bırakılmamaktadır. İstemci her mesaj için bir cevap
+            // beklemekte ve cevapları gönderme sırasına göre eşleştirmektedir. Cevap verilmeseydi
+            // istemci hiç gelmeyecek bir cevabı sonsuza kadar beklerdi. Bu yüzden ortalama 0
+            // (proto3'te ağa hiç gitmez) ve harf GECERSIZ_HARF ("--") olarak gönderilmektedir.
+            fprintf(stderr, "sunucu: geçersiz not (no=%u), \"%s\" olarak geri gönderiliyor\n",
+                    gelen->no, GECERSIZ_HARF);
+            cevap.harf = (char *)GECERSIZ_HARF;
+        } else {
+            cevap.ortalama_x100 = gelen->vize * 40 + gelen->final * 60;
+            cevap.harf = (char *)harf_notu(cevap.ortalama_x100);
+            printf("sunucu: %u %-12s vize=%3u final=%3u → %u,%02u %s (%u bayt geldi)\n", cevap.no,
+                   cevap.ad, cevap.vize, cevap.final, cevap.ortalama_x100 / 100,
+                   cevap.ortalama_x100 % 100, cevap.harf, uzunluk);
+        }
 
         // pack (kodlama): Önce gerekecek boy hesaplanmakta, o kadar bellek ayrılıp nesne
         // baytlara kodlanmaktadır. Kodlama bayt sırasından ve dolgudan bağımsızdır.

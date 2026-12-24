@@ -58,16 +58,22 @@ static void istemciye_hizmet(int baglanti) {
         // aşıp belleği okumaya devam eder. Son bayt her durumda '\0' yapılmaktadır.
         o.ad[sizeof o.ad - 1] = '\0';
         if (o.vize > 100 || o.final > 100) {
-            fprintf(stderr, "sunucu: geçersiz not (no=%u), nesne atlandı\n", o.no);
-            continue;
+            // Geçersiz nesne de CEVAPSIZ bırakılmamaktadır. İstemci her nesne için bir cevap
+            // beklemekte ve cevapları gönderme sırasına göre eşleştirmektedir. Cevap verilmeseydi
+            // istemci hiç gelmeyecek bir cevabı sonsuza kadar beklerdi. Bu yüzden nesne
+            // ortalama 0 ve harf GECERSIZ_HARF ("--") ile işaretlenip geri gönderilmektedir.
+            fprintf(stderr, "sunucu: geçersiz not (no=%u), \"%s\" olarak geri gönderiliyor\n",
+                    o.no, GECERSIZ_HARF);
+            o.ortalama_x100 = 0;
+            strcpy(o.harf, GECERSIZ_HARF);
+        } else {
+            // vize × 0,4 + final × 0,6, sonucu × 100 → vize × 40 + final × 60 (tamsayı
+            // aritmetiği; kayan nokta sayılarının ağda gönderilmesi ayrı bir konudur, bkz. README).
+            o.ortalama_x100 = (uint16_t)(o.vize * 40 + o.final * 60);
+            strcpy(o.harf, harf_notu(o.ortalama_x100));
+            printf("sunucu: %u %-12s vize=%3u final=%3u → %u,%02u %s\n", o.no, o.ad, o.vize,
+                   o.final, o.ortalama_x100 / 100, o.ortalama_x100 % 100, o.harf);
         }
-
-        // vize × 0,4 + final × 0,6, sonucu × 100 → vize × 40 + final × 60 (tamsayı aritmetiği;
-        // kayan nokta sayılarının ağda gönderilmesi ayrı bir konudur, bkz. README).
-        o.ortalama_x100 = (uint16_t)(o.vize * 40 + o.final * 60);
-        strcpy(o.harf, harf_notu(o.ortalama_x100));
-        printf("sunucu: %u %-12s vize=%3u final=%3u → %u,%02u %s\n", o.no, o.ad, o.vize, o.final,
-               o.ortalama_x100 / 100, o.ortalama_x100 % 100, o.harf);
 
         // Göndermeden önce yeniden ağ bayt sırasına çevrilmekte ve 48 bayt tek write ile
         // (gerekirse döngüyle) yazılmaktadır. Dolgu baytları istemcinin sıfırladığı hâliyle

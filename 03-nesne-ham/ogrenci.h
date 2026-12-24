@@ -37,6 +37,8 @@
 #include <unistd.h>    // read, write
 
 #define PORT 5003
+// Sunucu, notları geçersiz (100'den büyük) bir nesneyi bu harfle işaretleyip geri göndermektedir.
+#define GECERSIZ_HARF "--"
 
 // Bellek düzeni (x86-64, gcc), bayt konumlarıyla:
 //

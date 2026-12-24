@@ -19,7 +19,7 @@
 
 #include <netinet/in.h> // struct sockaddr_in
 #include <stdlib.h>     // exit
-#include <string.h>     // memset, strncpy
+#include <string.h>     // memset, strncpy, strcmp
 #include <sys/socket.h> // socket, connect
 
 #include "ogrenci.h"
@@ -92,6 +92,10 @@ int main(int argc, char *argv[]) {
         makine_sirasina(&o);
         o.ad[sizeof o.ad - 1] = '\0'; // ağdan gelen metne güvenilmez
         o.harf[sizeof o.harf - 1] = '\0';
+        if (strcmp(o.harf, GECERSIZ_HARF) == 0) { // sunucu notları reddetti (bkz. sunucu.c)
+            printf("istemci: %u %s → geçersiz not, sunucu hesaplamadı\n", o.no, o.ad);
+            continue;
+        }
         printf("istemci: %u %s → ortalama %u,%02u, harf %s\n", o.no, o.ad, o.ortalama_x100 / 100,
                o.ortalama_x100 % 100, o.harf);
     }
