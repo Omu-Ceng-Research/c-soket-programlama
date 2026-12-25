@@ -3,6 +3,8 @@
 // TCP büyük harf sunucusu: Bağlanan istemciden gelen baytlar büyük harfe çevrilip aynı
 // bağlantıdan geri gönderilmektedir. İstemci bağlantıyı kapatınca sunucu bir sonraki
 // istemciyi beklemektedir (iteratif sunucu: aynı anda tek istemciye hizmet verilmektedir).
+// İkinci bir istemci bu sırada bağlanabilir, ama cevabını ancak birinci istemci ayrılınca alır.
+// Her istemciye fork ile ayrı bir süreç açan eşzamanlı hâli: 01b-tcp-eszamanli/sunucu.c.
 //
 // Sistem çağrılarının sırası:
 //

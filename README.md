@@ -2,7 +2,8 @@
 
 Sistem Programlama · 2026-27
 
-Bu klasörde C dilinde soket programlamanın dört temel örneği verilmektedir. Her örnekte bir
+Bu klasörde C dilinde soket programlamanın bir başlangıç örneği (00), dört temel örneği (01–04)
+ve bir eşzamanlı sunucu örneği (01b) verilmektedir. Her örnekte bir
 sunucu ve bir istemci bulunmakta, sunucu ile istemcinin **hangi sistem çağrılarını hangi sırayla**
 yaptığı oklu bir şemayla gösterilmektedir. Şemalardaki çağrılar ve dönüş değerleri `strace` ile
 ölçülmüştür (2026-12-19, `sysprog-c` imajı: Debian 13, Linux 7.0, glibc 2.41, gcc 14.2,
@@ -12,6 +13,7 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 |---|---|---|
 | [00-en-sade](00-en-sade/) | Başlangıç: en sade TCP ve UDP istemci–sunucu (hata denetimi yok, yalnızca çağrı sırası) | 6000, 6001 |
 | [01-tcp-buyuk-harf](01-tcp-buyuk-harf/) | TCP istemci–sunucu: gelen metni büyük harfe çevirip geri gönderen sunucu | 5001 |
+| [01b-tcp-eszamanli](01b-tcp-eszamanli/) | 01'in eşzamanlı hâli: her istemciye `fork` ile bir süreç (birden çok istemci aynı anda) | 5001 |
 | [02-udp-buyuk-harf](02-udp-buyuk-harf/) | Aynı iş UDP ile | 5002 |
 | [03-nesne-ham](03-nesne-ham/) | Nesne gönderimi: `struct`'ın baytları olduğu gibi (ham, raw) | 5003 |
 | [04-nesne-protobuf](04-nesne-protobuf/) | Nesne gönderimi: Protocol Buffers ile | 5004 |
@@ -28,6 +30,8 @@ strace 6.13). Kaynak kodların her satırı ayrıntılı yorumlarla açıklanmak
 - [Hatırlatma: big-endian ve little-endian](#hatırlatma-big-endian-ve-little-endian)
 - [0. Temel kavramlar](#0-temel-kavramlar)
 - [1. TCP: büyük harf sunucusu](#1-tcp-büyük-harf-sunucusu)
+  - [Birden çok istemci: neden sıra bekleniyor?](#birden-çok-istemci-neden-sıra-bekleniyor)
+- [1b. TCP: eşzamanlı sunucu (`fork`)](#1b-tcp-eşzamanlı-sunucu-fork)
 - [2. UDP: büyük harf sunucusu](#2-udp-büyük-harf-sunucusu)
 - [3. Nesne gönderimi: ham (raw)](#3-nesne-gönderimi-ham-raw)
 - [4. Nesne gönderimi: protobuf](#4-nesne-gönderimi-protobuf)
@@ -83,11 +87,11 @@ strace -e trace=%network,read,write,close ./sunucu
 strace -e trace=%network,read,write,close ./istemci
 ```
 
-Dört örneğin hepsi `calistir.sh` ile imajda tek komutla derlenip çalıştırılmakta, her birinin
+Örneklerin hepsi `calistir.sh` ile imajda tek komutla derlenip çalıştırılmakta, her birinin
 `strace` çıktısı basılmaktadır:
 
 ```bash
-bash calistir.sh          # dört örnek
+bash calistir.sh          # hepsi (00, 01, 01b, 02, 03, 04)
 bash calistir.sh 03       # yalnızca 03
 ```
 
@@ -131,7 +135,7 @@ strace -e trace=%network,read,write,close ./sunucu
 # sunucu çalışmaya devam eder
 strace -p $(pgrep -x sunucu) -e trace=accept,read,write,close
 
-# fork ile açılan çocuk süreçleri de izlemek (etkinlik 1.1)
+# fork ile açılan çocuk süreçleri de izlemek (01b)
 strace -f -e trace=%network,%process ./sunucu
 
 # Dinleyen ve kurulmuş soketler
@@ -572,7 +576,9 @@ sin_zero       8      8    00 00 00 00 00 00 00 00   dolgu
 toplam 16 bayt  =  sizeof(struct sockaddr)
 ```
 
-`sin_family` makine sırasıyla, `sin_port` ve `sin_addr` ağ sırasıyla yazılmaktadır; bu yüzden
+(Makine sırası ve ağ sırası için bkz. [Hatırlatma: big-endian ve
+little-endian](#hatırlatma-big-endian-ve-little-endian).) `sin_family` makine sırasıyla,
+`sin_port` ve `sin_addr` ağ sırasıyla yazılmaktadır; bu yüzden
 yalnızca ikisi `htons`/`htonl`'dan geçmektedir. `sin_zero`'nun sıfır olması için yapı
 `= {0}` ile başlatılmaktadır. `bind`/`connect` genel `struct sockaddr *` beklediğinden adres
 `(struct sockaddr *)&a` biçiminde dönüştürülmektedir; iki yapının da 16 bayt olması bu yüzdendir.
@@ -718,7 +724,9 @@ Kod: [01-tcp-buyuk-harf/sunucu.c](01-tcp-buyuk-harf/sunucu.c),
 
 Sunucu bir istemcinin gönderdiği baytları büyük harfe çevirip geri göndermektedir. İstemci
 standart girdiden okuduğu her satırı gönderip cevabını basmaktadır. Sunucu iteratiftir: Aynı anda
-tek bir istemciye hizmet vermekte, o istemci ayrılınca sıradakini `accept` etmektedir.
+tek bir istemciye hizmet vermekte, o istemci ayrılınca sıradakini `accept` etmektedir (bkz.
+[Birden çok istemci](#birden-çok-istemci-neden-sıra-bekleniyor); eşzamanlı hâli
+[01b](#1b-tcp-eşzamanlı-sunucu-fork)'dedir).
 
 ### Sistem çağrılarının sırası
 
@@ -796,6 +804,153 @@ connect(3, {sa_family=AF_INET, sin_port=htons(5001), sin_addr=inet_addr("127.0.0
 
 Sunucu ikinci kez başlatılırsa (port kullanımdayken) `bind` hata vermektedir:
 `bind: Address already in use` (`EADDRINUSE`).
+
+### Birden çok istemci: neden sıra bekleniyor?
+
+Aynı anda iki istemci çalıştırıldığında ikinci istemci bağlanmakta, ama cevabını ancak birinci
+istemci ayrılınca almaktadır. Ölçülen zamanlama (`sysprog-c` imajı, 2026-12-25; A 4 sn, B 1 sn
+bağlı kalmıştır):
+
+```text
+ 0.3 sn  A  istemci: 127.0.0.1:5001 adresine bağlanıldı
+ 0.3 sn  A  istemci: BIR                                  ← A hemen cevap aldı
+ 0.3 sn  S  sunucu: 127.0.0.1:55094 bağlandı
+ 0.8 sn  B  istemci: 127.0.0.1:5001 adresine bağlanıldı   ← connect başarılı döndü
+ 1.8 sn     ss -tn: 127.0.0.1:55102 Recv-Q=4              ← B'nin "iki\n"si okunmadan bekliyor
+ 4.3 sn  S  sunucu: 127.0.0.1:55094 ayrıldı
+ 4.3 sn  S  sunucu: 127.0.0.1:55102 bağlandı              ← B ancak şimdi accept edildi
+ 4.3 sn  B  istemci: IKI
+```
+
+Nedeni sunucunun döngüsüdür:
+
+```text
+for (;;) {
+    accept   ← yalnızca burada yeni istemci alınır
+    while (read > 0) write      ← A bağlı kaldıkça sunucu burada döner, accept'e gelmez
+    close
+}
+```
+
+- **B'nin `connect`'i neden başarılı?** El sıkışmayı çekirdek yapmaktadır; bağlantı kurulup
+  `listen` kuyruğuna konmaktadır. Sunucu programının `accept` çağırması gerekmez.
+- **B'nin verisi nerede?** Çekirdeğin bu bağlantı için tuttuğu alma tamponunda. `ss -tn`
+  çıktısındaki `Recv-Q=4`, "gelmiş ama program tarafından henüz okunmamış 4 bayt" demektir.
+- **Kuyruk dolarsa?** `listen(dinleyen, 8)`'deki 8, bekleyen bağlantı kuyruğunun uzunluğudur.
+  Kuyruk dolduğunda Linux yeni istemcilerin bağlantı isteklerini yanıtlamamakta, istemci
+  isteği tekrarlamaktadır; `connect` kuyrukta yer açılana kadar gecikebilir (`man 2 listen`).
+
+Bu davranış bir hata değil, **iteratif** sunucunun doğasıdır. Aynı anda birden çok istemciye
+hizmet vermenin yolları: her istemci için bir süreç (`fork`, [01b](#1b-tcp-eşzamanlı-sunucu-fork)),
+her istemci için bir iş parçacığı (`pthread_create`) ya da tek süreçte bütün soketleri birlikte
+bekleyen `poll`/`select`/`epoll` (etkinlik 1.1).
+
+---
+
+## 1b. TCP: eşzamanlı sunucu (`fork`)
+
+Kod: [01b-tcp-eszamanli/sunucu.c](01b-tcp-eszamanli/sunucu.c). İstemci 01'deki istemcinin
+aynısıdır (Makefile onu `../01-tcp-buyuk-harf/istemci.c`'den derlemektedir); port da aynıdır
+(5001), bu yüzden 01 ve 01b sunucuları aynı anda çalıştırılamaz.
+
+```bash
+cd 01b-tcp-eszamanli
+make
+./sunucu                                        # 1. terminal
+./istemci                                       # 2. terminal: satır yazınız, açık bırakınız
+./istemci                                       # 3. terminal: bu da hemen cevap almaktadır
+```
+
+### Sistem çağrılarının sırası
+
+```text
+ EBEVEYN (PID 99)                         ÇOCUK 1 (PID 104)             ÇOCUK 2 (PID 108)
+ ────────────────                         ─────────────────             ─────────────────
+ sigaction(SIGCHLD, cocuk_bitti, SA_RESTART)
+ socket → setsockopt → bind → listen = 3
+ accept(3) = 4            ◄── A bağlanır
+ fork ─────────────────────────────────► (fd 3 ve 4'ün kopyaları)
+ close(4)                                 close(3)
+ accept(3)  [bekler]                      read(4) ⇄ write(4)  [A ile]
+            ◄── B bağlanır
+   = 4
+ fork ───────────────────────────────────────────────────────────────►  close(3)
+ close(4)                                                                read(4) ⇄ write(4) [B]
+ accept(3)  [bekler]                                                     read = 0 (B kapattı)
+                                                                         close(4), _exit(0)
+   ◄──────────────────────── SIGCHLD ──────────────────────────────────
+ [işleyici] waitpid(-1, WNOHANG) = 108  (zombi kaldırıldı)
+            waitpid(-1, WNOHANG) = 0    (bitmiş başka çocuk yok)
+ accept(3)  [SA_RESTART ile yeniden başlatıldı]
+```
+
+**Tanımlayıcılar: kim neyi kapatıyor?** `fork`'tan sonra iki süreçte de hem dinleyen soket (3)
+hem bağlantı (4) açıktır ve aynı çekirdek soketlerini göstermektedir:
+
+| Süreç | Kapatır | Neden |
+|---|---|---|
+| Ebeveyn | `close(baglanti)` | Bağlantıyla çocuk ilgilenmektedir. Kapatılmazsa: (1) çekirdek soketi ancak son tanımlayıcı kapanınca kapattığından istemciye FIN gitmez; (2) her istemcide bir tanımlayıcı birikir, `ulimit -n` sınırında `accept` `EMFILE` verir |
+| Çocuk | `close(dinleyen)` | Çocuk yeni bağlantı kabul etmeyecektir; gereksiz tanımlayıcı açık kalmasın |
+| Çocuk | `close(baglanti)`, `_exit(0)` | İş bitti; son tanımlayıcı kapandığı için FIN gönderilir |
+
+Ebeveynin `close(baglanti)` satırı kaldırılınca ölçülen sonuç (istemci ayrıldıktan 1 sn sonra
+`ss -tan`): Sunucu tarafı `CLOSE-WAIT`'te, istemci tarafı `FIN-WAIT-2`'de kalmaktadır; yani
+istemcinin FIN'i gelmiş, ama sunucunun FIN'i hiç gönderilmemiştir.
+
+```text
+FIN-WAIT-2 0      0          127.0.0.1:39266    127.0.0.1:5001
+CLOSE-WAIT 0      0          127.0.0.1:5001     127.0.0.1:39266
+```
+
+**Zombiler ve `SIGCHLD`.** Biten çocuğun çıkış durumu ebeveyn okuyana kadar saklanmakta, çocuk bu
+arada **zombi** olmaktadır (`ps`'te `Z`, `<defunct>`). `cocuk_bitti` işleyicisi `SIGCHLD`
+geldiğinde `waitpid(-1, NULL, WNOHANG)`'ı, bitmiş çocuk kalmayana kadar çağırmaktadır. Döngü
+gereklidir, çünkü aynı anda biten çocuklar için çekirdek tek bir `SIGCHLD` iletebilir. Ölçümde iki
+istemci bittikten sonra `ps -C sunucu` yalnızca ebeveyni göstermiştir; zombi kalmamıştır.
+
+**`SA_RESTART`.** Ebeveyn `accept`'te beklerken `SIGCHLD` gelirse çağrı yarıda kesilmektedir.
+`SA_RESTART` bayrağıyla çekirdek `accept`'i işleyiciden sonra kendisi yeniden başlatmaktadır.
+Bayrak kaldırılınca `accept`'in -1 dönüp `errno`'yu `EINTR` yaptığı ölçülmüştür; koddaki
+`if (errno == EINTR) continue;` satırı bu yüzden yine de bırakılmıştır. (`strace` iki durumda da
+çekirdeğin iç kodunu, `ERESTARTSYS`'i göstermektedir; programın gördüğü sonuç farklıdır.)
+
+### Ölçülen `strace -f` çıktısı
+
+`bash calistir.sh 01b` (2026-12-25): A 2 sn bağlı kalırken B bağlanıp cevabını almıştır. İlk
+sütun PID'dir: 99 ebeveyn, 104 A'nın çocuğu, 108 B'nin çocuğu. `<unfinished ...>` ve
+`<... resumed>`, iki sürecin çağrılarının araya girdiği yerlerdir.
+
+```text
+99    accept(3, {... sin_port=htons(60838) ...}, [16]) = 4
+99    clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, ...) = 104
+99    close(4)                          = 0
+99    accept(3,  <unfinished ...>
+104   close(3)                          = 0
+104   read(4, "bir\n", 1024)            = 4
+104   write(4, "BIR\n", 4)              = 4
+104   read(4,  <unfinished ...>                        ← A bağlı, çocuk 104 bekliyor
+99    <... accept resumed>{... sin_port=htons(60848) ...}, [16]) = 4
+99    clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, ...) = 108
+99    close(4)                          = 0
+99    accept(3,  <unfinished ...>
+108   close(3)                          = 0
+108   read(4, "iki\n", 1024)            = 4
+108   write(4, "IKI\n", 4)              = 4         ← A hâlâ bağlıyken B cevap aldı
+108   read(4, "", 1024)                 = 0
+108   close(4)                          = 0
+99    wait4(-1, NULL, WNOHANG, NULL)    = 108       ← SIGCHLD işleyicisi
+99    wait4(-1, NULL, WNOHANG, NULL)    = 0
+99    accept(3,  <unfinished ...>
+104   <... read resumed>"", 1024)       = 0         ← A ayrıldı
+104   close(4)                          = 0
+99    wait4(-1, NULL, WNOHANG, NULL)    = 104
+99    wait4(-1, NULL, WNOHANG, NULL)    = -1 ECHILD (No child processes)
+```
+
+- **`fork` → `clone`:** glibc `fork`'u `clone(... SIGCHLD)` sistem çağrısıyla yapmaktadır. Sondaki
+  `SIGCHLD`, çocuk bitince ebeveyne gönderilecek sinyaldir.
+- **`waitpid` → `wait4`:** glibc `waitpid`'i `wait4` sistem çağrısıyla yapmaktadır. Son çağrının
+  `ECHILD` dönmesi, hiç çocuk kalmadığı anlamına gelmektedir.
 
 ---
 
@@ -1119,12 +1274,21 @@ beklediğiniz sistem çağrılarının görüldüğünü doğrulayınız.
 
 ### Etkinlik 1 — TCP
 
-1. **Eşzamanlı sunucu.** Sunucuyu her `accept`'ten sonra `fork` ile bir çocuk süreç açacak
-   biçimde değiştiriniz. İstemciye çocuk süreç hizmet vermeli, ebeveyn hemen yeniden `accept`'e
-   dönmelidir. İki istemciyi aynı anda bağlayıp ikisinin de cevap aldığını gösteriniz. Biten
-   çocuklar zombi kalmamalıdır (`SIGCHLD` + `waitpid`). Ebeveynin ve çocuğun hangi tanımlayıcıları
-   kapatması gerektiğini açıklayınız. `strace -f` çıktısında `clone` ve `wait4` çağrılarını
-   gösteriniz.
+1. **Eşzamanlı sunucu: süreç yerine iş parçacığı ve `poll`.** 01b aynı anda birden çok istemciye
+   her istemci için bir süreç (`fork`) açarak hizmet vermektedir. Aynı eşzamanlılığı iki farklı
+   yolla sağlayınız ve iki istemciyi aynı anda bağlayıp ikisinin de cevap aldığını gösteriniz:
+   - **(a) `pthread`:** Her `accept`'ten sonra `pthread_create` ile bir iş parçacığı açınız
+     (`-pthread` ile derleyiniz). Bağlantı tanımlayıcısı iş parçacığına nasıl aktarılmalıdır
+     (yerel değişkenin adresini vermek neden hatalıdır)? 01b'deki `close(dinleyen)` ve ebeveynin
+     `close(baglanti)` satırlarının karşılığı burada var mı? Neden? `strace -f` çıktısındaki
+     `clone` bayraklarını 01b'dekiyle karşılaştırınız.
+   - **(b) `poll`:** Tek süreç ve tek iş parçacığıyla, dinleyen soketi ve bütün bağlantıları bir
+     `struct pollfd` dizisinde birlikte bekleyiniz. Dinleyen sokette olay varsa `accept`, bir
+     bağlantıda olay varsa `read`/`write` yapınız. `strace` çıktısında `poll` çağrısının hangi
+     fd'lerde döndüğünü gösteriniz.
+
+   Üç yaklaşımı (süreç, iş parçacığı, `poll`) bir istemcinin çökmesi, bellek paylaşımı ve
+   1000 istemcide kaynak kullanımı açısından karşılaştırınız.
 2. **Bayt akışını görmek.** Sunucudaki `TAMPON` değerini 4 yapınız. İstemcinin çıktısı değişiyor
    mu? Sunucunun `strace` çıktısında `read` sayısı nasıl değişti? Sonucu TCP'nin "bayt akışı"
    olmasıyla açıklayınız.

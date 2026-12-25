@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Dört örneği sysprog-c imajında derleyip çalıştırmakta ve her biri için sunucu ile
+# Örnekleri sysprog-c imajında derleyip çalıştırmakta ve her biri için sunucu ile
 # istemcinin yaptığı soket çağrılarını strace ile göstermektedir.
 #
 #   bash calistir.sh            hepsi
-#   bash calistir.sh 01         yalnızca bir örnek (01, 02, 03, 04)
+#   bash calistir.sh 01         yalnızca bir örnek (00, 01, 01b, 02, 03, 04)
 #
 # Derleme, bilgisayarınızdaki klasörü kirletmemek için konteynerin içindeki bir kopyada yapılmaktadır.
 # Kopya cp -a ile alınmaktadır: cp -r dosyaların değiştirilme zamanlarını korumadığından klasörde
@@ -40,7 +40,43 @@ calis() { # $1 klasör, $2 istemciye verilecek girdi
   cd ..
 }
 
+calis00() { # en sade örnekler: sunucu tek istemciye cevap verip kendiliğinden kapanır
+  echo; echo "################ 00-en-sade"
+  make -s -C 00-en-sade
+  cd 00-en-sade
+  for p in tcp udp; do
+    strace -qq -e "$IZ" -o ${p}_sunucu.iz ./${p}_sunucu > /dev/null & local spid=$!
+    sleep 0.5
+    strace -qq -e "$IZ" -o ${p}_istemci.iz ./${p}_istemci
+    wait $spid
+    echo "--- ${p}_sunucu strace";  suz ${p}_sunucu.iz
+    echo "--- ${p}_istemci strace"; suz ${p}_istemci.iz
+  done
+  cd ..
+}
+
+calis01b() { # eşzamanlı sunucu: iki istemci aynı anda bağlanır, strace -f çocuk süreçleri izler
+  echo; echo "################ 01b-tcp-eszamanli"
+  make -s -C 01b-tcp-eszamanli
+  cd 01b-tcp-eszamanli
+  strace -f -qq -e trace=accept,clone,clone3,wait4,read,write,close -o sunucu.iz ./sunucu > sunucu.out & local spid=$!
+  sleep 0.5
+  { echo bir; sleep 2; } | ./istemci > istemci1.out &     # 1. istemci 2 sn bağlı kalır
+  sleep 0.3
+  { echo iki; sleep 0.5; } | ./istemci > istemci2.out     # 2. istemci bu sırada cevap almalıdır
+  wait %2 2>/dev/null || true
+  sleep 0.3; pkill -x sunucu; wait $spid 2>/dev/null || true
+  echo "--- 1. istemci"; cat istemci1.out
+  echo "--- 2. istemci (1. istemci hâlâ bağlıyken)"; cat istemci2.out
+  echo "--- sunucu çıktısı"; cat sunucu.out
+  echo "--- sunucu strace -f (ilk sütun PID)"
+  grep -v -E 'close\((0|1|2)\)|write\(1,|ERESTARTSYS|\+\+\+|---' sunucu.iz | awk '/accept\(/{p=1} p' || true
+  cd ..
+}
+
+[ -z "$SEC" ] || [ "$SEC" = 00 ] && calis00
 [ -z "$SEC" ] || [ "$SEC" = 01 ] && calis 01-tcp-buyuk-harf 'merhaba dunya\nsistem programlama\n'
+[ -z "$SEC" ] || [ "$SEC" = 01b ] && calis01b
 [ -z "$SEC" ] || [ "$SEC" = 02 ] && calis 02-udp-buyuk-harf 'merhaba dunya\nsistem programlama\n'
 [ -z "$SEC" ] || [ "$SEC" = 03 ] && calis 03-nesne-ham ''
 [ -z "$SEC" ] || [ "$SEC" = 04 ] && calis 04-nesne-protobuf ''
